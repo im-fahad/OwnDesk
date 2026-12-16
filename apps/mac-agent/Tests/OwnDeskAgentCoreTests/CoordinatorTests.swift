@@ -357,6 +357,80 @@ import Testing
     }
 }
 
+@Suite struct DisplayChoiceTests {
+    static let sidecar = MediaDisplay(displayID: 8, pointBounds: CGRect(x: 1920, y: 0, width: 1194, height: 834), scale: 2,
+                                      pixelSize: CGSize(width: 2388, height: 1668), captureSize: CGSize(width: 1920, height: 1340))
+
+    /// A session with its control channel open, and what was sent so far put aside.
+    private func connected() async throws -> (Harness, FakeMediaSession) {
+        let h = Harness()
+        h.trustController()
+        _ = try await h.authenticate()
+        let media = try #require(h.media.get())
+        await h.coordinator.mediaChannelOpened(.control)
+        return (h, media)
+    }
+
+    private func ask(_ h: Harness, _ id: String) async {
+        await h.coordinator.mediaFrame(DataChannelFrame(ts: 1, message: .selectDisplay(displayId: id)), on: .control)
+    }
+
+    @Test func theControllerIsToldOfEveryDisplayWhenItConnects() async throws {
+        let (_, media) = try await connected()
+        #expect(media.sent.last == .displayList(media.displays, active: "7"))
+    }
+
+    @Test func choosingADisplayIsAnsweredWhenItIsOnScreen() async throws {
+        let (h, media) = try await connected()
+        media.sent = []
+        await ask(h, "8")
+        #expect(media.selected == ["8"])
+        #expect(media.sent.isEmpty, "not shown yet, so nothing is claimed yet")
+        #expect(h.input.displays.last?.displayID == 7, "taps still land on the display in the picture")
+
+        await h.coordinator.mediaCaptureChanged(.active, detail: nil, display: Self.sidecar)
+        #expect(media.sent == [.displayInfo(Self.sidecar.info), .displayList(media.displays, active: "8")])
+        #expect(h.input.displays.last?.displayID == 8)
+        #expect(h.input.centred == 1, "the pointer comes along, or there is nothing to steer")
+    }
+
+    @Test func aDisplayThisMacDoesNotHaveLeavesThingsAsTheyAre() async throws {
+        let (h, media) = try await connected()
+        media.sent = []
+        await ask(h, "99")
+        #expect(media.selected.isEmpty)
+        #expect(media.sent == [.displayList(media.displays, active: "7")], "the controller's menu goes back to the truth")
+    }
+
+    @Test func changingOnesMindBeforeTheSwitchIsStillHeard() async throws {
+        let (h, media) = try await connected()
+        await ask(h, "7")
+        #expect(media.selected.isEmpty, "already shown")
+        await ask(h, "8")
+        await ask(h, "7")
+        #expect(media.selected == ["8", "7"], "shown now, but about to be replaced by 8")
+    }
+
+    @Test func pluggingInADisplayIsAnnounced() async throws {
+        let (h, media) = try await connected()
+        media.sent = []
+        media.displays.append(DisplayChoice(id: "9", name: "LG UltraFine", widthPx: 5120, heightPx: 2880, isMain: false))
+        await h.coordinator.mediaDisplaysChanged()
+        #expect(media.sent == [.displayList(media.displays, active: "7")])
+        #expect(media.displays.count == 3)
+    }
+
+    /// The fallback when the display being shown is unplugged: told of it, but the pointer is whoever's
+    /// is at the Mac, and is left where it is.
+    @Test func aDisplayNobodyAskedForDoesNotMoveThePointer() async throws {
+        let (h, media) = try await connected()
+        media.sent = []
+        await h.coordinator.mediaCaptureChanged(.active, detail: nil, display: Self.sidecar)
+        #expect(media.sent == [.displayInfo(Self.sidecar.info), .displayList(media.displays, active: "8")])
+        #expect(h.input.centred == 0)
+    }
+}
+
 @Suite struct ControlSwitchTests {
     @Test func aDeviceWhoseControlIsSwitchedOffIsToldSoAndStaysPaired() async throws {
         let h = Harness()

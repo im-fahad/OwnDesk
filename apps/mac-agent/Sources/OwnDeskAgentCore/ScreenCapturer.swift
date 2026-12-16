@@ -100,7 +100,8 @@ public enum ScreenState {
     }
 }
 
-/// ScreenCaptureKit stream of the main display, delivering NV12 pixel buffers (spec section 15).
+/// ScreenCaptureKit stream of one display, delivering NV12 pixel buffers (spec section 15). The main
+/// display until another is asked for.
 public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     public typealias FrameHandler = @Sendable (CVPixelBuffer, CMTime) -> Void
 
@@ -117,6 +118,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var startedAtMs: Int64 = 0
     private var startParams: (maxLongEdge: Int, fps: Int)?
     public private(set) var display: MediaDisplay?
+    /// The display being looked at: the main one when capture began, or whichever has been chosen
+    /// since. Remembered while it is unplugged, so plugging it back in brings it back.
+    private var wanted: CGDirectDisplayID?
     /// ScreenCaptureKit ended the stream itself.
     public var onStopped: (@Sendable (Error) -> Void)?
     /// The stream is nominally alive but has produced no new frame for `stallAfterMs`.
@@ -136,17 +140,39 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     static func backingScale(for displayID: CGDirectDisplayID) -> CGFloat {
-        NSScreen.screens.first {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
-        }?.backingScaleFactor ?? 1
+        NSScreen.screens.first { self.displayID(of: $0) == displayID }?.backingScaleFactor ?? 1
+    }
+
+    static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    public var displays: [DisplayChoice] {
+        DisplayList.choices(from: DisplayList.attached(), main: CGMainDisplayID())
+    }
+
+    public func want(displayId: String) {
+        guard let id = CGDirectDisplayID(displayId) else { return }
+        queue.sync { wanted = id }
+    }
+
+    /// ScreenCaptureKit stops when the display it captures goes away, but says nothing when a
+    /// display comes back, or when this one is moved or given another resolution. Then the picture
+    /// is of the wrong display, or the pointer lands beside the finger.
+    public var isOutOfDate: Bool {
+        guard let (display, wanted) = queue.sync(execute: { self.display.map { ($0, self.wanted) } }) else { return false }
+        let attached = DisplayList.attached()
+        guard let target = DisplayList.pick(wanted: wanted, main: CGMainDisplayID(), available: attached.map(\.id)),
+              let now = attached.first(where: { $0.id == target }) else { return false }
+        return now.id != display.displayID || now.bounds != display.pointBounds || now.scale != display.scale
     }
 
     public func start(maxLongEdge: Int, fps: Int) async throws -> MediaDisplay {
         guard Permissions.screenRecordingGranted else { throw CaptureError.permissionDenied }
         startParams = (maxLongEdge, fps)
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let mainID = CGMainDisplayID()
-        guard let scDisplay = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+        let target = DisplayList.pick(wanted: queue.sync { wanted }, main: CGMainDisplayID(), available: content.displays.map(\.displayID))
+        guard let scDisplay = content.displays.first(where: { $0.displayID == target }) else {
             throw CaptureError.noDisplay
         }
 
@@ -169,13 +195,23 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        try await stream.startCapture()
-        self.stream = stream
-
-        let display = MediaDisplay(displayID: scDisplay.displayID, pointBounds: bounds, scale: scale, pixelSize: pixels, captureSize: capture)
-        self.display = display
+        // Forgotten before the stream starts, not after: a still screen sends one complete frame and
+        // then none, and losing that one would leave nothing to repeat.
         queue.sync {
             lastFrame = nil
+            self.stream = stream
+        }
+        do {
+            try await stream.startCapture()
+        } catch {
+            queue.sync { if self.stream === stream { self.stream = nil } }
+            throw error
+        }
+
+        let display = MediaDisplay(displayID: scDisplay.displayID, pointBounds: bounds, scale: scale, pixelSize: pixels, captureSize: capture)
+        queue.sync {
+            self.display = display
+            if wanted == nil { wanted = display.displayID }
             startedAtMs = nowMs()
             lastActivityMs = startedAtMs
             stallReported = false
@@ -201,11 +237,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     public func stop() async {
         repeatTimer?.cancel()
         repeatTimer = nil
-        if let stream {
-            try? await stream.stopCapture()
+        // Let go of first, so anything the old stream still has to say is not taken for the new one's.
+        let ending = queue.sync { () -> SCStream? in
+            defer { stream = nil; lastFrame = nil }
+            return stream
         }
-        stream = nil
-        queue.sync { lastFrame = nil }
+        try? await ending?.stopCapture()
     }
 
     private func startRepeatTimer() {
@@ -216,6 +253,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             guard let self else { return }
             let now = nowMs()
             let suspect = ScreenState.isLocked || ScreenState.isDisplayAsleep
+                || self.display.map { CGDisplayIsAsleep($0.displayID) != 0 } ?? false
             // A session opened while the Mac is already locked never gets a first frame, so the
             // stall check cannot be behind a "have we sent anything yet" guard.
             let lastSent = self.lastFrame?.wallMs ?? self.lastActivityMs
@@ -242,7 +280,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // MARK: SCStreamOutput
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid,
+        guard type == .screen, stream === self.stream, sampleBuffer.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let statusRaw = attachments.first?[.status] as? Int
         else { return }
@@ -268,7 +306,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     // MARK: SCStreamDelegate
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Log.media.error("capture stopped: \(error.localizedDescription, privacy: .public)")
-        onStopped?(error)
+        // Not sync: nothing says this is not being called on that very queue.
+        queue.async {
+            guard stream === self.stream else { return }
+            Log.media.error("capture stopped: \(error.localizedDescription, privacy: .public)")
+            self.onStopped?(error)
+        }
     }
 }

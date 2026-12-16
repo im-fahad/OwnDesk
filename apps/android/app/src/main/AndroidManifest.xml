@@ -36,6 +36,7 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize"
             android:label="OwnDesk" />
         <activity
             android:name=".ui.TerminalActivity"

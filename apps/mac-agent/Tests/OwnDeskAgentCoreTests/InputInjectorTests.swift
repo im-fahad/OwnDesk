@@ -2,6 +2,18 @@ import CoreGraphics
 import Foundation
 import Testing
 @testable import OwnDeskAgentCore
+
+@Suite("Absolute pointer moves")
+struct AimedMoveTests {
+    /// A finger that was still down when the display changed goes on reporting places on the old one.
+    @Test func aMoveForAnotherDisplayIsNotForThisOne() {
+        let display = FakeMediaSession.display
+        #expect(InputInjector.isAimed(at: display, "7"))
+        #expect(!InputInjector.isAimed(at: display, "8"))
+        #expect(InputInjector.isAimed(at: display, "main"), "what controllers sent before there was a choice")
+    }
+}
+
 @Suite("Relative pointer moves")
 struct RelativeCursorTests {
     /// The bug this exists to prevent: asking the system where the cursor is after every event

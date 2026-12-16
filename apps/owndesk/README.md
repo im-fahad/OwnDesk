@@ -51,6 +51,10 @@ control this one", with the same switch.
   gets this Mac's clipboard while it has clipboard sync switched on during a session: once when the
   sync starts, then on every change. What a device copies reaches this Mac without it.
 
+When the Mac you are controlling has more than one display, its display's name appears in the header:
+click it to look at another. The session starts on the main one, and goes back to your choice after a
+reconnect. Both Macs need a version that has this.
+
 The clipboard button in the header switches clipboard sync for the Mac you are controlling. It is
 text only, and nothing about it is logged beyond how many characters went which way.
 

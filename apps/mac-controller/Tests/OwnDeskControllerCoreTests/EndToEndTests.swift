@@ -43,7 +43,7 @@ enum E2E {
 
     /// A real in-process agent with the synthetic screen and input disabled, plus a recorder of its events
     /// that auto-approves pairing requests.
-    static func startAgent(media: Bool, screen: (width: Int, height: Int) = (1280, 720),
+    static func startAgent(media: Bool, screen: (width: Int, height: Int) = (1280, 720), displays: Int = 1,
                            clipboard: (any ClipboardBridge)? = nil) async throws -> (Agent, Box<[AgentEvent]>) {
         let directory = tempDir()
         var config = AgentConfig(hostName: "Test Mini", port: 0, advertiseBonjour: false, dataDirectory: directory, mediaEnabled: media, inputEnabled: false)
@@ -52,6 +52,7 @@ enum E2E {
         config.syntheticScreen = true
         config.syntheticWidth = screen.width
         config.syntheticHeight = screen.height
+        config.syntheticDisplays = displays
         let agent = try Agent(config: config, identity: SoftwareIdentity(), clipboard: clipboard)
         let events = Box<[AgentEvent]>([])
         let coordinator = agent.coordinator

@@ -198,10 +198,15 @@ Responsibilities:
   ask its own decoder what H.264 level it supports rather than guessing.
 - Touch mode: the pointer goes where the finger lands. Trackpad mode: relative nudges, as on a
   laptop. Both send the same message types.
-- Gestures as the established remote desktop apps define them: tap, double tap, tap-tap-hold to
-  drag, long press and two-finger tap for right click, three-finger tap for middle, two-finger
-  drag to scroll, pinch to magnify locally.
-- Soft keyboard sending text events, and key events for non-printing keys.
+- Gestures as the established remote desktop apps define them: tap, double tap, long press and
+  two-finger tap for right click, three-finger tap for middle, two-finger drag to scroll, pinch to
+  magnify locally. Two ways to drag with the button held: hold still for half a second and then
+  move, or tap and then touch again and move. A long press is a right click only once the finger
+  lifts without having moved.
+- Soft keyboard sending text events, and key events for non-printing keys. Above it, a bar of the
+  keys a phone keyboard lacks: Escape, Tab, the arrows, Home, End, Page Up, Page Down, forward
+  delete, and the four modifiers, each applying to the next key only.
+- A choice of display, shown only when the Mac has more than one (section 13.2).
 - Show what the connection is doing, read from the WebRTC stats rather than estimated.
 
 ### 4.4 iPhone controller
@@ -838,7 +843,7 @@ Created by the controller before the offer. Host accepts by label and rejects un
 |---|---|---|---|
 | `input-lossy` | false | `maxRetransmits: 0` | `mouse_move`, `mouse_move_rel` |
 | `input-reliable` | true | reliable | `mouse_down`, `mouse_up`, `scroll`, `key_down`, `key_up`, `text` |
-| `control` | true | reliable | `hello`, `display_info`, `capture_state`, `stream_settings`, `ping`, `pong`, `bye`, `clipboard`, `clipboard_sync` |
+| `control` | true | reliable | `hello`, `display_info`, `capture_state`, `display_list`, `select_display`, `stream_settings`, `ping`, `pong`, `bye`, `clipboard`, `clipboard_sync` |
 
 Sender coalesces mouse moves to at most one per 4 ms. Scroll deltas are accumulated between sends on the sender side so a burst is a few messages, not hundreds.
 
@@ -860,7 +865,7 @@ Every message:
 
 | type | Fields | Notes |
 |---|---|---|
-| `mouse_move` | `display_id` string, `x` 0..1, `y` 0..1 | Absolute, normalized to the streamed display. Used by the MacBook and the phones' touch mode. The host must ignore one whose `ts` is older than the newest already applied: this channel is unordered with no retransmits, so on a relayed link a reordered pair would otherwise snap the cursor back to a stale position, which reads as shaking. Relative moves need no such rule, being additive. |
+| `mouse_move` | `display_id` string, `x` 0..1, `y` 0..1 | Absolute, normalized to the streamed display. Used by the MacBook and the phones' touch mode. The host must ignore one whose `ts` is older than the newest already applied: this channel is unordered with no retransmits, so on a relayed link a reordered pair would otherwise snap the cursor back to a stale position, which reads as shaking. Relative moves need no such rule, being additive. The host also ignores one whose `display_id` is another display than the one it is streaming: after a switch, moves aimed at the old picture can still be on their way. |
 | `mouse_move_rel` | `dx`, `dy` in host points | Relative. Used by the phones' trackpad mode. Host applies its own acceleration curve. |
 | `mouse_down` | `button`: `left`, `right`, `middle` | Host computes click count from timing and position and sets `mouseEventClickState`. |
 | `mouse_up` | `button` | |
@@ -877,6 +882,8 @@ Every message:
 |---|---|---|---|
 | `hello` | both | `versions`, `app`, `app_version` | First message on `control`. Version mismatch closes the session with `bye`. |
 | `display_info` | host to controller | `display_id`, `width_px`, `height_px`, `scale` | Sent on open and whenever the streamed display changes. Controllers must handle a change mid-session. |
+| `display_list` | host to controller | `displays`: 1 to 16 of `display_id`, `name`, `width_px`, `height_px`, `main`; `active` | Every display the host can show, left to right and then top to bottom, and the id of the one it is showing. Sent on open, after a display is chosen, and when one is plugged in, unplugged or rearranged. |
+| `select_display` | controller to host | `display_id` | Show this display instead. Answered with `display_info` and `display_list` once its first frame is captured. An id the host does not have leaves the picture as it is and is answered with `display_list` alone, so a controller's menu never keeps showing a choice that came to nothing. A controller that reconnects by itself sends it again, since a new session starts on the main display. |
 | `capture_state` | host to controller | `state`: `active`, `paused_locked`, `paused_display_asleep`, `paused_error`; optional `detail` | Whether the host is really capturing. Sent when the control channel opens and on every change. Without it a paused capture is indistinguishable from a motionless desktop, because the last frame keeps being re-sent. |
 | `stream_settings` | controller to host | `max_height`, `max_fps`, `prefer`: `latency` or `quality` | Hints. Host clamps to its own limits. `max_height` becomes a `scaleResolutionDownBy` divisor and never upscales; a missing field restores automatic behaviour. `prefer: quality` keeps the resolution and spends frames, `latency` does the reverse. Sent again on every connect, since a new session starts at the host's defaults. |
 | `ping` / `pong` | both | `nonce` | Every 5 s. Three missed pongs trigger RECONNECTING. |
@@ -902,7 +909,8 @@ carries a command or opens a terminal.
 
 - Use Quartz Event Services, gated by the Accessibility permission checked with `AXIsProcessTrustedWithOptions`.
 - Mouse: `CGEvent(mouseEventSource:mouseType:mouseCursorPosition:mouseButton:)` posted to `.cghidEventTap`. Convert normalized coordinates to global points using the streamed display's bounds. Clamp to that display.
-- Drag: after `mouse_down`, subsequent moves post as `leftMouseDragged` or the equivalent for the held button until `mouse_up`.
+- Drag: after `mouse_down`, subsequent moves post as `leftMouseDragged` or the equivalent for the held button until `mouse_up`. The press and the moves travel on different channels, so a controller waits a few hundredths of a second between them: a move that overtakes its press would move the pointer off the window before the button goes down.
+- Switching display: the pointer goes to the middle of the display just chosen, so that relative moves start somewhere the controller can see. Not while a button is down.
 - Double and triple click: track time since last click of the same button within 500 ms and 5 points and set `mouseEventClickState` accordingly.
 - Scroll: `CGEvent(scrollWheelEvent2Source:units:wheelCount:wheel1:wheel2:wheel3:)` with `.pixel` for precise and `.line` for wheel. Set the scroll phase fields when `phase` is present so momentum scrolling behaves.
 - Keyboard: `CGEvent(keyboardEventSource:virtualKey:keyDown:)` with `flags` built from the modifier set. Keep a table from W3C code to macOS virtual key code in the protocol package.
@@ -916,7 +924,7 @@ carries a command or opens a terminal.
 ```text
 ScreenCaptureKit SCStream
   configuration:
-    display: the streamed display (main display in MVP)
+    display: the streamed display, the main one until the controller selects another
     width/height: scaled so the longest edge is at most 1920 (LAN may allow native in Phase 2)
     pixelFormat: 420YpCbCr8BiPlanarVideoRange (NV12)
     minimumFrameInterval: 1/60 s
@@ -1335,7 +1343,6 @@ Security. Everything that does not depend on the deferred server holds:
 Phase 2:
 
 - Local cursor rendering with `cursor_position` and `cursor_shape` messages, capture with `showsCursor` false.
-- Multiple monitors and monitor selection through `display_list`.
 - File transfer over a dedicated reliable channel with approval, progress, cancel, and size limits.
 - Binary message encoding for the input channels.
 - Native-resolution capture on the LAN path.

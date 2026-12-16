@@ -21,6 +21,9 @@ public actor SessionClient {
     public enum Event: Sendable {
         case state(State)
         case display(DisplayInfo)
+        /// Every display the host can show, and the id of the one it is showing. Never sent by a host
+        /// from before it could be asked for another.
+        case displays([DisplayChoice], active: String)
         case capture(CaptureState, detail: String?)
         case rtt(Double)
         case remoteVideo
@@ -64,6 +67,9 @@ public actor SessionClient {
     private var lastPath = "Direct"
     private var pingTask: Task<Void, Never>?
     private var clipboardSync = false
+    /// The display someone chose, kept for the life of this session object.
+    private var chosenDisplay: String?
+    private var choiceRestored = false
     private var outstandingPings: [UInt32: Int64] = [:]
     private var reconnectTask: Task<Void, Never>?
     private var reconnectStartedAt: Int64?
@@ -123,6 +129,13 @@ public actor SessionClient {
     /// Input and control messages. Dropped silently until the data channels are open.
     public func send(_ message: DataChannelMessage) {
         webrtc?.send(message, ts: elapsed())
+    }
+
+    /// Shows another of the host's displays. The answer is a `display` and a `displays` event, once it
+    /// is on screen.
+    public func selectDisplay(_ id: String) {
+        chosenDisplay = id
+        webrtc?.send(.selectDisplay(displayId: id), ts: elapsed())
     }
 
     /// Clipboard sync for this session, as the person set it. Sent now if the session is up, and again
@@ -388,6 +401,7 @@ public actor SessionClient {
         guard label == .control else { return }
         webrtc?.send(.hello(versions: Envelope.supportedVersions, app: deps.config.app, appVersion: deps.config.appVersion), ts: elapsed())
         if clipboardSync { webrtc?.send(.clipboardSync(enabled: true), ts: elapsed()) }
+        choiceRestored = false
     }
 
     func mediaFrame(_ frame: DataChannelFrame) {
@@ -407,6 +421,15 @@ public actor SessionClient {
         case .clipboard(let text):
             // Only while the person has sync on here; a host that sends anyway is not listened to.
             if clipboardSync { emit(.clipboard(text)) }
+        case .displayList(let displays, let active):
+            emit(.displays(displays, active: active))
+            // After a reconnect that had to start over the host shows its main display again. Asked once
+            // for each connection: a host that shows something else after that has its reasons.
+            guard !choiceRestored else { return }
+            choiceRestored = true
+            if let chosenDisplay, chosenDisplay != active, displays.contains(where: { $0.id == chosenDisplay }) {
+                webrtc?.send(.selectDisplay(displayId: chosenDisplay), ts: elapsed())
+            }
         case .clipboardSync(let enabled):
             emit(.clipboardShared(enabled))
         default:

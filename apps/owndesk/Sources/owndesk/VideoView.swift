@@ -17,7 +17,9 @@ struct VideoView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: VideoContainerView, context: Context) {}
+    func updateNSView(_ nsView: VideoContainerView, context: Context) {
+        nsView.displayId = model.display?.display_id ?? "main"
+    }
 }
 
 final class VideoContainerView: NSView, RTCVideoViewDelegate {
@@ -25,6 +27,12 @@ final class VideoContainerView: NSView, RTCVideoViewDelegate {
     private let overlay = InputCaptureView(frame: .zero)
     var onMessage: ((DataChannelMessage) -> Void)? {
         didSet { overlay.onMessage = onMessage }
+    }
+    /// The display in the picture. Named in every move, so one sent as it changes is not taken for a
+    /// place on the next one.
+    var displayId: String {
+        get { overlay.displayId }
+        set { overlay.displayId = newValue }
     }
     /// The encoded size actually arriving, which is what "blurry" means: far below the host's display.
     var onVideoSize: ((CGSize) -> Void)?
@@ -64,7 +72,7 @@ final class InputCaptureView: NSView {
     private var trackingArea: NSTrackingArea?
     private var keyMonitor: Any?
     private var lastFlags: NSEvent.ModifierFlags = []
-    private var displayId: String { "main" }
+    var displayId = "main"
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }

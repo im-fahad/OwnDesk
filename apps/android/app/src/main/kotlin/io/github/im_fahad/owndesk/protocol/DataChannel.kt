@@ -24,7 +24,7 @@ object DataChannel {
     fun channelFor(type: String): String = when (type) {
         "mouse_move", "mouse_move_rel" -> LOSSY
         "hello", "display_info", "capture_state", "stream_settings", "ping", "pong", "bye",
-        "clipboard", "clipboard_sync" -> CONTROL
+        "clipboard", "clipboard_sync", "display_list", "select_display" -> CONTROL
         else -> RELIABLE
     }
 
@@ -84,6 +84,9 @@ object DataChannel {
     /** Whether the person has clipboard sync on. */
     fun clipboardSync(enabled: Boolean, ts: Long): JSONObject = frame("clipboard_sync", ts).put("enabled", enabled)
 
+    /** Asks the Mac to show another of its displays, by an id from its own list. */
+    fun selectDisplay(displayId: String, ts: Long): JSONObject = frame("select_display", ts).put("display_id", displayId)
+
     /**
      * What the Mac sends back on the control channel. Only the messages the phone acts on are
      * modelled; anything else decodes to null rather than an error, because a newer Mac is allowed
@@ -93,6 +96,8 @@ object DataChannel {
     sealed interface Incoming {
         /** The streamed display changed, mid-session. Pointer mapping depends on it. */
         data class Display(val info: DisplayInfo) : Incoming
+        /** Every display the Mac can show, and the id of the one it is showing. */
+        data class Displays(val displays: List<DisplayChoice>, val active: String) : Incoming
         /** Whether the Mac is really capturing, and why not if it isn't. */
         data class Capture(val state: String, val detail: String?) : Incoming
         /** The Mac ended the session over the data channel rather than signaling. */
@@ -102,6 +107,11 @@ object DataChannel {
         /** Whether the Mac shares its clipboard with this phone: a switch on the Mac. */
         data class ClipboardShared(val enabled: Boolean) : Incoming
     }
+
+    /** One of the Mac's displays, as its list describes it. */
+    data class DisplayChoice(val id: String, val name: String, val widthPx: Int, val heightPx: Int, val isMain: Boolean)
+
+    const val MAX_DISPLAYS = 16
 
     val CAPTURE_STATES = setOf("active", "paused_locked", "paused_display_asleep", "paused_error")
 
@@ -127,6 +137,12 @@ object DataChannel {
                 if (width !in 1..16384 || height !in 1..16384 || scale !in 0.5..4.0) return null
                 Incoming.Display(DisplayInfo(id, width, height, scale))
             }
+            "display_list" -> {
+                val list = obj.optJSONArray("displays") ?: return null
+                if (list.length() !in 1..MAX_DISPLAYS) return null
+                val displays = (0 until list.length()).map { displayChoice(list.optJSONObject(it)) ?: return null }
+                Incoming.Displays(displays, displayId(obj.opt("active")) ?: return null)
+            }
             "capture_state" -> {
                 val state = obj.optString("state")
                 if (state !in CAPTURE_STATES) return null
@@ -142,5 +158,16 @@ object DataChannel {
             "clipboard_sync" -> Incoming.ClipboardShared(obj.opt("enabled") as? Boolean ?: return null)
             else -> null
         }
+    }
+
+    private fun displayId(value: Any?): String? = (value as? String)?.takeIf { it.codePointCount(0, it.length) in 1..64 }
+
+    private fun displayChoice(obj: JSONObject?): DisplayChoice? {
+        val id = displayId(obj?.opt("display_id")) ?: return null
+        val name = (obj?.opt("name") as? String)?.takeIf { it.codePointCount(0, it.length) in 1..32 } ?: return null
+        val width = obj.optInt("width_px", 0)
+        val height = obj.optInt("height_px", 0)
+        if (width !in 1..16384 || height !in 1..16384) return null
+        return DisplayChoice(id, name, width, height, obj.opt("main") as? Boolean ?: return null)
     }
 }

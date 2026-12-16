@@ -94,6 +94,19 @@ test('data channel messages: valid samples parse and land on the right channel',
   ok({ v: 1, type: 'clipboard', ts: 0, text: 'copied text, ünïcödé 👋' }, 'control');
   ok({ v: 1, type: 'clipboard', ts: 0, text: 'x'.repeat(30000) }, 'control');
   ok({ v: 1, type: 'clipboard_sync', ts: 0, enabled: true }, 'control');
+  ok({ v: 1, type: 'display_list', ts: 0, active: '2', displays: [
+    { display_id: '1', name: 'Built-in Display', width_px: 3456, height_px: 2234, main: true },
+    { display_id: '2', name: 'Studio Display', width_px: 5120, height_px: 2880, main: false },
+  ] }, 'control');
+  ok({ v: 1, type: 'select_display', ts: 0, display_id: '2' }, 'control');
+});
+
+test('a full display list with long names still fits in one frame', () => {
+  const displays = Array.from({ length: 16 }, (_, i) => ({
+    display_id: String(4294967280 + i), name: '屏'.repeat(32), width_px: 16384, height_px: 16384, main: false,
+  }));
+  const r = parseDataChannelMessage(JSON.stringify({ v: 1, type: 'display_list', ts: 9007199254740991, active: '4294967280', displays }));
+  assert.equal(r.ok, true, r.ok ? '' : `${r.reason} ${r.detail ?? ''}`);
 });
 
 test('data channel messages: invalid inputs are rejected with the right reason', () => {
@@ -108,6 +121,14 @@ test('data channel messages: invalid inputs are rejected with the right reason',
   bad(JSON.stringify({ v: 1, type: 'clipboard', ts: 1, text: 'x'.repeat(40000) }), 'invalid');
   bad(JSON.stringify({ v: 1, type: 'clipboard', ts: 1, text: '' }), 'invalid');
   bad(JSON.stringify({ v: 1, type: 'clipboard_sync', ts: 1, enabled: 'yes' }), 'invalid');
+  const display = { display_id: '1', name: 'Built-in Display', width_px: 3456, height_px: 2234, main: true };
+  bad(JSON.stringify({ v: 1, type: 'display_list', ts: 1, active: '1', displays: [] }), 'invalid');
+  bad(JSON.stringify({ v: 1, type: 'display_list', ts: 1, displays: [display] }), 'invalid');
+  bad(JSON.stringify({ v: 1, type: 'display_list', ts: 1, active: '1', displays: [{ ...display, name: 'x'.repeat(33) }] }), 'invalid');
+  bad(JSON.stringify({ v: 1, type: 'display_list', ts: 1, active: '1', displays: [{ ...display, width_px: 0 }] }), 'invalid');
+  bad(JSON.stringify({ v: 1, type: 'display_list', ts: 1, active: '1', displays: Array(17).fill(display) }), 'invalid');
+  bad(JSON.stringify({ v: 1, type: 'select_display', ts: 1 }), 'invalid');
+  bad(JSON.stringify({ v: 1, type: 'select_display', ts: 1, display_id: 2 }), 'invalid');
   bad('{', 'malformed');
   bad('"str"', 'malformed');
   bad(JSON.stringify({ v: 1, type: 'execute_shell', ts: 1, cmd: 'rm -rf /' }), 'unknown_type');

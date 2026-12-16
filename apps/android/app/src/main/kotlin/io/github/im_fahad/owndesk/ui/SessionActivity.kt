@@ -13,8 +13,11 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.Menu
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -26,11 +29,15 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.TooltipCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import io.github.im_fahad.owndesk.BuildConfig
 import io.github.im_fahad.owndesk.R
@@ -39,6 +46,7 @@ import io.github.im_fahad.owndesk.device.PeerStore
 import io.github.im_fahad.owndesk.protocol.AndroidKeyCodes
 import io.github.im_fahad.owndesk.protocol.DataChannel
 import io.github.im_fahad.owndesk.protocol.DisplayInfo
+import io.github.im_fahad.owndesk.protocol.KeyPress
 import io.github.im_fahad.owndesk.session.RemoteSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -77,6 +85,15 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
     private lateinit var modeButton: ImageView
     private lateinit var infoButton: ImageView
     private lateinit var clipboardButton: ImageView
+    private lateinit var displayButton: ImageView
+    private lateinit var icons: LinearLayout
+    private lateinit var keyBar: KeyBar
+    private var keyboardShown = false
+    /** Keys that went down on the Mac, and the modifiers with them, so each comes up the same way. */
+    private val keysDown = mutableMapOf<Int, List<String>>()
+    /** The Mac's displays and the one it is showing. Empty until it says, and an older one never does. */
+    private var displays = emptyList<DataChannel.DisplayChoice>()
+    private var shownDisplay: String? = null
     /** Clipboard sync, remembered between sessions. Off by default. */
     private var clipboardSync = false
     /** The Mac shares its own clipboard with this phone; null until it says. */
@@ -98,10 +115,12 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
             override fun cancel(token: Any) {
                 handler.removeCallbacks(token as Runnable)
             }
-        })
+        }, resources.displayMetrics.density)
     }
     private lateinit var scaleDetector: ScaleGestureDetector
     private var lastMoveSent = 0L
+    /** Where the finger was when a move was left out for coming too soon after the last. */
+    private var skippedMove: Pair<Float, Float>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -180,9 +199,9 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START,
         ))
 
-        // Shown under the finger while a drag holds the mouse button down. Without something to see,
-        // "tap twice and hold" is invisible: the Mac thinks a button is pressed and nothing on the
-        // phone says so. The dp(28) offsets in holding() centre it, so it has to be dp(56) across.
+        // Shown under a finger that has taken hold. Without something to see, nobody could tell that
+        // moving now drags, or that the Mac has a button pressed. The dp(28) offsets in holding()
+        // centre it, so it has to be dp(56) across.
         holdMark = View(this).apply {
             visibility = View.GONE
             background = GradientDrawable().apply {
@@ -220,7 +239,7 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
-        val icons = LinearLayout(this).apply {
+        icons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xE61B1B1B.toInt())
             setPadding(dp(4), dp(6), dp(4), dp(6))
@@ -232,6 +251,9 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
         icons.addView(iconButton(R.drawable.ic_keys, "Keyboard") { toggleKeyboard() })
         clipboardButton = iconButton(R.drawable.ic_clipboard, "Clipboard sync") { toggleClipboard() }
         icons.addView(clipboardButton)
+        displayButton = iconButton(R.drawable.ic_display, "Choose a display") { chooseDisplay() }
+        displayButton.visibility = View.GONE   // Until the Mac says it has more than one.
+        icons.addView(displayButton)
         infoButton = iconButton(R.drawable.ic_info, "Session info") { toggleInfo() }
         icons.addView(infoButton)
         icons.addView(iconButton(R.drawable.ic_end, "End session") { confirmEnd() })
@@ -271,9 +293,9 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
                     when {
                         count > before -> {
                             val typed = s.subSequence(start + before, start + count).toString()
-                            if (typed.isNotEmpty()) session?.send(DataChannel.text(typed, now()))
+                            if (typed.isNotEmpty()) type(typed)
                         }
-                        before > count -> repeat(before - count) { sendBackspace() }
+                        before > count -> repeat(before - count) { press(KeyPress("Backspace", keyBar.takeModifiers())) }
                     }
                 }
 
@@ -291,17 +313,39 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
                 // Backspace on an empty field produces a key event rather than a text change, which
                 // is the only way the Mac hears about it.
                 if (keyCode == KeyEvent.KEYCODE_DEL && text.isNotEmpty()) return@setOnKeyListener false
-                val modifiers = AndroidKeyCodes.modifiers(event)
                 when (event.action) {
-                    KeyEvent.ACTION_DOWN -> session?.send(DataChannel.keyDown(code, modifiers, now()))
-                    KeyEvent.ACTION_UP -> session?.send(DataChannel.keyUp(code, modifiers, now()))
+                    KeyEvent.ACTION_DOWN -> {
+                        val modifiers = (AndroidKeyCodes.modifiers(event) + keyBar.takeModifiers()).distinct()
+                        keysDown[keyCode] = modifiers
+                        session?.send(DataChannel.keyDown(code, modifiers, now()))
+                    }
+                    // A Backspace that emptied the field went as a removal, so it has no press to end.
+                    KeyEvent.ACTION_UP -> keysDown.remove(keyCode)?.let { session?.send(DataChannel.keyUp(code, it, now())) }
                 }
+                true
+            }
+            // A soft keyboard's Enter arrives as "done" rather than as a key, and left alone it would
+            // close the keyboard instead of reaching the Mac.
+            setOnEditorActionListener { _, _, event ->
+                if (event == null) press(KeyPress("Enter", keyBar.takeModifiers()))
                 true
             }
         }
         root.addView(keyboardCatcher, FrameLayout.LayoutParams(1, 1))
 
-        scaleDetector = ScaleGestureDetector(this, ZoomListener())
+        // What a phone keyboard lacks, on top of it for as long as it is open.
+        keyBar = KeyBar(this, onKey = ::press, onHide = ::hideKeyboard).apply { visibility = View.GONE }
+        root.addView(keyBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), Gravity.BOTTOM))
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            placeKeyBar(insets)
+            insets
+        }
+
+        scaleDetector = ScaleGestureDetector(this, ZoomListener()).apply {
+            // On by default: tap, then touch again and slide, to zoom with one finger. Here that is
+            // how a window is dragged, and the two at once zoomed the picture instead.
+            isQuickScaleEnabled = false
+        }
         val saved = getSharedPreferences("owndesk", Context.MODE_PRIVATE).getString("input_mode", null)
         setMode(if (saved == Gestures.Mode.TRACKPAD.name) Gestures.Mode.TRACKPAD else Gestures.Mode.TOUCH)
         // The listener sits on the parent, not the video, because pinching moves and scales the
@@ -341,6 +385,8 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
             MotionEvent.ACTION_DOWN -> gestures.down(event.x, event.y, event.eventTime)
             MotionEvent.ACTION_POINTER_DOWN ->
                 gestures.pointerDown(event.pointerCount, focusX(event), focusY(event), event.eventTime)
+            MotionEvent.ACTION_POINTER_UP ->
+                if (event.actionIndex == 0) gestures.firstPointerUp(event.x, event.y)
             MotionEvent.ACTION_MOVE ->
                 gestures.move(event.pointerCount, event.x, event.y, focusX(event), focusY(event))
             MotionEvent.ACTION_UP -> gestures.up(event.x, event.y, event.eventTime)
@@ -390,6 +436,9 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
 
         override fun buttonUp(button: String) {
             trace("up $button")
+            // What is being dragged is dropped where the finger lifted, not at the last move that
+            // happened to be sent.
+            skippedMove?.let { (x, y) -> sendMove(x, y, force = true) }
             session?.send(DataChannel.mouseUp(button, now()))
         }
 
@@ -405,8 +454,12 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
         }
 
         override fun holding(x: Float, y: Float, held: Boolean) {
-            trace("holding $held")
-            holdMark.visibility = if (held) View.VISIBLE else View.GONE
+            if (held != (holdMark.visibility == View.VISIBLE)) {
+                trace("holding $held")
+                holdMark.visibility = if (held) View.VISIBLE else View.GONE
+                // Felt as well as seen, since the finger covers most of the mark.
+                if (held) root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
             if (held) {
                 holdMark.translationX = x - dp(28)
                 holdMark.translationY = y - dp(28)
@@ -460,6 +513,8 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        // A menu or a dialog brings the system bars back, and they stay unless sent away again.
+        if (hasFocus) hideSystemBars()
         // Back from another app: whatever was copied there goes over now.
         if (hasFocus && clipboardSync) sendLocalClipboard()
     }
@@ -526,6 +581,7 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
                 infoRow("Address", remote.address ?: "unknown")
                 infoRow("Route", remote.path ?: "unknown")
                 remote.display?.let { infoRow("Its screen", "${it.width_px} x ${it.height_px}") }
+                displays.firstOrNull { it.id == shownDisplay }?.let { infoRow("Display", it.name) }
 
                 infoPanel.addView(infoHeading("STREAM"))
                 infoRow("Now", if (stats.width > 0) "${stats.width} x ${stats.height}" else "waiting")
@@ -583,10 +639,56 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
         getSharedPreferences("owndesk", Context.MODE_PRIVATE).edit().putString("input_mode", next.name).apply()
         status.visibility = View.VISIBLE
         status.text = if (next == Gestures.Mode.TOUCH) {
-            "Touch: the pointer goes where you tap"
+            "Touch: tap to click. Hold, then drag, to move a window."
         } else {
-            "Trackpad: drag to move the pointer, tap to click"
+            "Trackpad: slide to move the pointer. Hold, then drag, to move a window."
         }
+        handler.removeCallbacks(hideStatus)
+        handler.postDelayed(hideStatus, 3500)
+    }
+
+    // Displays -----------------------------------------------------------------------------------
+
+    /** The Mac's displays, the one on screen ticked. The Mac answers with its list again, switched. */
+    private fun chooseDisplay() {
+        // Dark whatever the phone is set to, like the rest of this screen.
+        val dark = ContextThemeWrapper(this, androidx.appcompat.R.style.Theme_AppCompat)
+        PopupMenu(dark, displayButton, Gravity.END).apply {
+            displays.forEachIndexed { i, d ->
+                menu.add(DISPLAY_GROUP, i, Menu.NONE, "${d.name}${if (d.isMain) " (main)" else ""}  ${d.widthPx}×${d.heightPx}")
+                    .isChecked = d.id == shownDisplay
+            }
+            menu.setGroupCheckable(DISPLAY_GROUP, true, true)
+            setOnMenuItemClickListener { item ->
+                displays.getOrNull(item.itemId)?.takeIf { it.id != shownDisplay }?.let {
+                    showBriefly("switching to ${it.name}")
+                    session?.selectDisplay(it.id)
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    override fun onDisplays(displays: List<DataChannel.DisplayChoice>, active: String) = runOnUiThread {
+        val before = shownDisplay
+        this.displays = displays
+        shownDisplay = active
+        displayButton.visibility = if (displays.size > 1) View.VISIBLE else View.GONE
+        if (before != null && before != active) {
+            // Another display is another picture: where the last one was magnified means nothing here.
+            scale = 1f
+            panX = 0f
+            panY = 0f
+            applyTransform()
+            displays.firstOrNull { it.id == active }?.let { showBriefly("showing ${it.name}") }
+        }
+        Log.i("OwnDesk", "displays ${displays.size}, showing ${displays.firstOrNull { it.id == active }?.name ?: active}")
+    }
+
+    private fun showBriefly(text: String) {
+        status.visibility = View.VISIBLE
+        status.text = text
         handler.removeCallbacks(hideStatus)
         handler.postDelayed(hideStatus, 2200)
     }
@@ -598,6 +700,8 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
      */
     private inner class ZoomListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
+            // The picture stays put under a window being dragged across it.
+            if (gestures.dragging) return true
             val previous = scale
             scale = (scale * detector.scaleFactor).coerceIn(1f, MAX_ZOOM)
             if (scale == previous) return true
@@ -647,7 +751,11 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
     private fun sendMove(x: Float, y: Float, force: Boolean) {
         val info = display ?: return
         val moment = now()
-        if (!force && moment - lastMoveSent < DataChannel.MOVE_COALESCE_MS) return
+        if (!force && moment - lastMoveSent < DataChannel.MOVE_COALESCE_MS) {
+            skippedMove = x to y
+            return
+        }
+        skippedMove = null
         lastMoveSent = moment
         if (renderer.width <= 0 || renderer.height <= 0) return
 
@@ -665,15 +773,49 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
         session?.send(DataChannel.mouseMove(info.display_id, nx.toDouble(), ny.toDouble(), moment))
     }
 
-    private fun sendBackspace() {
-        session?.send(DataChannel.keyDown("Backspace", emptyList(), now()))
-        session?.send(DataChannel.keyUp("Backspace", emptyList(), now()))
+    // Keyboard -----------------------------------------------------------------------------------
+
+    private fun press(key: KeyPress) {
+        session?.send(DataChannel.keyDown(key.code, key.modifiers, now()))
+        session?.send(DataChannel.keyUp(key.code, key.modifiers, now()))
+    }
+
+    private fun type(text: String) {
+        val shortcut = KeyPress.forTyped(text, keyBar.takeModifiers())
+        if (shortcut != null) press(shortcut) else session?.send(DataChannel.text(text, now()))
     }
 
     private fun toggleKeyboard() {
-        val manager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (keyboardShown) {
+            hideKeyboard()
+            return
+        }
         keyboardCatcher.requestFocus()
-        manager.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(keyboardCatcher, 0)
+    }
+
+    private fun hideKeyboard() {
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    /**
+     * Keeps the key bar on top of the keyboard, whatever opened or closed it. The sidebar steps aside
+     * meanwhile: what is left of a phone held sideways is too short for it, and half of it would be
+     * under the keyboard. The bar has a key of its own that closes both.
+     */
+    private fun placeKeyBar(insets: WindowInsetsCompat) {
+        val shown = insets.isVisible(WindowInsetsCompat.Type.ime())
+        val sides = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.navigationBars())
+        keyBar.setPadding(sides.left, 0, sides.right, 0)
+        keyBar.updateLayoutParams<FrameLayout.LayoutParams> {
+            bottomMargin = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        }
+        if (shown == keyboardShown) return
+        keyboardShown = shown
+        keyBar.visibility = if (shown) View.VISIBLE else View.GONE
+        icons.visibility = if (shown) View.GONE else View.VISIBLE
+        if (!shown) keyBar.clearModifiers()
+        if (BuildConfig.DEBUG) Log.i("OwnDesk", "keyboard ${if (shown) "open" else "closed"}")
     }
 
     // Session callbacks ------------------------------------------------------------------------
@@ -766,6 +908,7 @@ class SessionActivity : AppCompatActivity(), RemoteSession.Listener {
         private const val EXTRA_DEVICE_ID = "device_id"
         private const val TRACKPAD_SPEED = 1.5f
         private const val MAX_ZOOM = 4f
+        private const val DISPLAY_GROUP = 1
 
         fun intent(context: Context, deviceId: String): Intent =
             Intent(context, SessionActivity::class.java).putExtra(EXTRA_DEVICE_ID, deviceId)

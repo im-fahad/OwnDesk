@@ -21,8 +21,28 @@ final class FakeSource: RestartableSource, @unchecked Sendable {
 
     struct Failed: Error {}
 
+    /// The display asked for, and the one a restart last put up. A slow restart leaves room for
+    /// someone to change their mind in the middle of it.
+    private var wantedId: UInt32 = 1
+    private var slowMs: UInt64 = 0
+    private var running = 0
+    private(set) var mostAtOnce = 0
+    var displays: [DisplayChoice] { [] }
+    var isOutOfDate: Bool { lock.lock(); defer { lock.unlock() }; return display.displayID != wantedId }
+    func want(displayId: String) { lock.lock(); wantedId = UInt32(displayId)!; lock.unlock() }
+    func restartsTake(ms: UInt64) { lock.lock(); slowMs = ms; lock.unlock() }
+    private func enter() -> (UInt64, UInt32) {
+        lock.lock(); defer { lock.unlock() }
+        running += 1
+        mostAtOnce = max(mostAtOnce, running)
+        return (slowMs, wantedId)
+    }
+    private func leave(showing id: UInt32) { lock.lock(); running -= 1; display.displayID = id; lock.unlock() }
+
     func start(maxLongEdge: Int, fps: Int) async throws -> MediaDisplay { display }
-    func stop() async {}
+    private(set) var stops = 0
+    private func noteStop() { lock.lock(); stops += 1; lock.unlock() }
+    func stop() async { noteStop() }
 
     /// Locking lives in a synchronous helper: NSLock from an async context is an error in Swift 6.
     private func noteRestart() -> Behaviour {
@@ -32,6 +52,9 @@ final class FakeSource: RestartableSource, @unchecked Sendable {
     }
 
     func restart() async throws -> MediaDisplay {
+        let (slow, id) = enter()
+        if slow > 0 { try? await Task.sleep(nanoseconds: slow * 1_000_000) }
+        leave(showing: id)
         if noteRestart() == .fails { throw Failed() }
         return display
     }
@@ -200,6 +223,54 @@ struct CaptureSupervisorTests {
         source.set(.works)
         #expect(await waitUntil { reports.states == [.pausedLocked, .active] })
         supervisor.cancel()
+    }
+
+    /// Choosing another display restarts a capture that is perfectly well, which a kick never does.
+    @Test func choosingAnotherDisplayRestartsAHealthyCapture() async {
+        let source = FakeSource(.works)
+        let reports = Reports()
+        let supervisor = CaptureSupervisor(source: source, timing: debounced, pausedReason: { .pausedError }) { s, d, m in
+            reports.add(s, d, m)
+        }
+        source.want(displayId: "2")
+        supervisor.recapture(reason: "another display was chosen")
+        #expect(await waitUntil { !supervisor.isRecovering })
+        #expect(reports.states == [.active], "a switch is not an outage, so no pause is announced")
+        #expect(reports.lastDisplay?.displayID == 2)
+        #expect(source.restarts == 1)
+    }
+
+    /// Someone looking for a window goes through the displays faster than capture can follow.
+    @Test func changingOnesMindDuringASwitchEndsOnTheLastChoice() async {
+        let source = FakeSource(.works)
+        source.restartsTake(ms: 60)
+        let reports = Reports()
+        let supervisor = CaptureSupervisor(source: source, timing: debounced, pausedReason: { .pausedError }) { s, d, m in
+            reports.add(s, d, m)
+        }
+        source.want(displayId: "2")
+        supervisor.recapture(reason: "another display was chosen")
+        _ = await waitUntil(30) { false }   // in the middle of the first restart
+        source.want(displayId: "3")
+        supervisor.recapture(reason: "another display was chosen")
+        #expect(await waitUntil { !supervisor.isRecovering })
+        #expect(reports.lastDisplay?.displayID == 3)
+        #expect(reports.states == [.active], "display 2 was never worth announcing")
+        #expect(source.mostAtOnce == 1, "one capturer cannot be restarted twice at once")
+    }
+
+    @Test func aRestartThatOutlivesTheSessionIsStoppedAgain() async {
+        let source = FakeSource(.works)
+        source.restartsTake(ms: 60)
+        let reports = Reports()
+        let supervisor = CaptureSupervisor(source: source, timing: quick, pausedReason: { .pausedError }) { s, d, m in
+            reports.add(s, d, m)
+        }
+        supervisor.recapture(reason: "another display was chosen")
+        _ = await waitUntil(30) { false }
+        supervisor.cancel()
+        #expect(await waitUntil { source.stops == 1 }, "nobody else would stop it")
+        #expect(!reports.states.contains(.active))
     }
 
     @Test func cancelStopsTheLoop() async {

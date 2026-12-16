@@ -14,7 +14,14 @@ import Testing
         func buttonUp(_ button: MouseButton) { actions.append("up(\(button.rawValue))") }
         func scroll(dx: Double, dy: Double) { actions.append("scroll(\(Int(dx)),\(Int(dy)))") }
         func pan(dx: Double, dy: Double) { actions.append("pan(\(Int(dx)),\(Int(dy)))") }
-        func holding(x: Double, y: Double, held: Bool) { actions.append("holding(\(held))") }
+        var held = false
+        var markX = 0.0
+        func holding(x: Double, y: Double, held: Bool) {
+            // Following the finger is one hold, not many.
+            if held != self.held { actions.append("holding(\(held))") }
+            self.held = held
+            markX = x
+        }
     }
 
     /// Timers that fire only when a test says so, so the tests do not wait for real time.
@@ -76,8 +83,90 @@ import Testing
     @Test func holdingOneFingerStillIsARightClick() {
         gestures.down(x: 500, y: 400, time: 0)
         scheduler.fireAll()
+        #expect(!actions.contains { $0.hasPrefix("click(") }, "it clicked before the finger lifted: \(actions)")
         gestures.up(x: 500, y: 400, time: 700)
-        #expect(actions == ["moveTo(500,400)", "click(right)"])
+        #expect(actions == ["moveTo(500,400)", "moveTo(500,400)", "holding(true)", "holding(false)", "click(right)"])
+    }
+
+    @Test func holdingAndThenMovingDragsWhichIsHowAWindowIsMoved() {
+        gestures.down(x: 500, y: 400, time: 0)
+        scheduler.fireAll()                                              // held until the mark appears
+        gestures.move(count: 1, x: 560, y: 400, focusX: 560, focusY: 400)
+        scheduler.fireAll()                                              // the press has had time to land
+        gestures.move(count: 1, x: 700, y: 450, focusX: 700, focusY: 450)
+        #expect(recorder.markX == 700, "the mark did not follow the finger")
+        gestures.up(x: 700, y: 450, time: 1200)
+        #expect(actions == [
+            "moveTo(500,400)", "moveTo(500,400)", "holding(true)",
+            "down(left)", "moveTo(560,400)", "moveTo(700,450)", "up(left)", "holding(false)",
+        ])
+    }
+
+    @Test func tappingAndThenDraggingAtOnceDragsTooWithoutWaitingForTheHold() throws {
+        gestures.down(x: 500, y: 400, time: 0)
+        gestures.up(x: 500, y: 400, time: 80)
+        gestures.down(x: 500, y: 400, time: 200)
+        gestures.move(count: 1, x: 530, y: 400, focusX: 530, focusY: 400)
+        scheduler.fireAll()
+        gestures.move(count: 1, x: 700, y: 400, focusX: 700, focusY: 400)
+        gestures.up(x: 700, y: 400, time: 500)
+
+        #expect(actions.filter { $0 == "down(left)" }.count == 1)
+        #expect(actions.filter { $0 == "up(left)" }.count == 1)
+        let press = try #require(actions.firstIndex(of: "down(left)"))
+        let move = try #require(actions.firstIndex(of: "moveTo(530,400)"))
+        #expect(press < move, "the press came after the pointer had left")
+        #expect(actions.filter { $0.hasPrefix("click(") }.count == 1, "the drag also clicked")
+    }
+
+    @Test func aDragOverBeforeItsPressHasLandedStillEndsWhereTheFingerDid() {
+        gestures.down(x: 500, y: 400, time: 0)
+        scheduler.fireAll()
+        gestures.move(count: 1, x: 560, y: 400, focusX: 560, focusY: 400)
+        gestures.move(count: 1, x: 620, y: 400, focusX: 620, focusY: 400)
+        #expect(!actions.contains("moveTo(560,400)"), "a move could overtake the press: \(actions)")
+        gestures.up(x: 620, y: 400, time: 700)
+        #expect(actions.suffix(4) == ["down(left)", "moveTo(620,400)", "up(left)", "holding(false)"])
+    }
+
+    @Test func inTrackpadModeADragLosesNoneOfTheFingersTravel() {
+        gestures.mode = .trackpad
+        gestures.down(x: 500, y: 400, time: 0)
+        scheduler.fireAll()
+        gestures.move(count: 1, x: 510, y: 400, focusX: 510, focusY: 400)
+        gestures.move(count: 1, x: 530, y: 400, focusX: 530, focusY: 400)
+        scheduler.fireAll()
+        gestures.move(count: 1, x: 535, y: 400, focusX: 535, focusY: 400)
+        gestures.up(x: 535, y: 400, time: 900)
+        #expect(actions == ["holding(true)", "down(left)", "moveBy(30,0)", "moveBy(5,0)", "up(left)", "holding(false)"])
+    }
+
+    @Test func aSecondFingerLandingOnAHoldLetsGoOfItWithoutClicking() {
+        gestures.down(x: 500, y: 400, time: 0)
+        scheduler.fireAll()
+        gestures.pointerDown(count: 2, focusX: 520, focusY: 400, time: 600)
+        gestures.move(count: 2, x: 500, y: 360, focusX: 520, focusY: 360)
+        gestures.up(x: 500, y: 360, time: 900)
+        #expect(actions.last { $0.hasPrefix("holding(") } == "holding(false)")
+        #expect(!actions.contains { $0.hasPrefix("click(") || $0.hasPrefix("down(") }, "the hold still clicked: \(actions)")
+        #expect(actions.contains { $0.hasPrefix("scroll(") }, "nothing scrolled: \(actions)")
+    }
+
+    @Test func aSecondFingerLandingDuringADragDoesNotDropTheWindow() {
+        gestures.down(x: 500, y: 400, time: 0)
+        scheduler.fireAll()
+        gestures.move(count: 1, x: 560, y: 400, focusX: 560, focusY: 400)
+        scheduler.fireAll()
+        gestures.pointerDown(count: 2, focusX: 700, focusY: 500, time: 700)
+        gestures.move(count: 2, x: 600, y: 400, focusX: 680, focusY: 480)
+        #expect(!actions.contains { $0.hasPrefix("scroll(") || $0.hasPrefix("up(") }, "the second finger took over: \(actions)")
+        #expect(actions.contains("moveTo(600,400)"), "the drag stopped following the first finger")
+
+        gestures.firstPointerUp(x: 600, y: 400)
+        gestures.move(count: 1, x: 800, y: 600, focusX: 800, focusY: 600)
+        gestures.up(x: 800, y: 600, time: 1000)
+        #expect(actions.filter { $0 == "up(left)" }.count == 1)
+        #expect(!actions.contains("moveTo(800,600)"), "the window jumped to the other finger: \(actions)")
     }
 
     @Test func tappingWithTwoFingersIsARightClick() {
@@ -161,6 +250,14 @@ import Testing
         gestures.cancel()
         #expect(actions.contains("up(left)"), "the button was left down")
         #expect(actions.contains("holding(false)"), "the hold mark was left showing")
+    }
+
+    @Test func aCancelledHoldHidesItsMarkAndClicksNothing() {
+        gestures.down(x: 500, y: 400, time: 0)
+        scheduler.fireAll()
+        gestures.cancel()
+        #expect(actions.last == "holding(false)")
+        #expect(!actions.contains { $0.hasPrefix("click(") || $0.hasPrefix("up(") })
     }
 
     @Test func theFirstTapEverIsNotTakenForTheSecondOfAPair() {

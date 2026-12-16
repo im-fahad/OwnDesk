@@ -130,6 +130,8 @@ struct HeaderBar: View {
 
     private var connectedControls: some View {
         HStack(spacing: 6) {
+            if model.displays.count > 1 { displayMenu }
+
             Menu {
                 Picker("Resolution", selection: $model.quality) {
                     ForEach(QualityPreset.allCases) { Text($0.label).tag($0) }
@@ -176,6 +178,27 @@ struct HeaderBar: View {
             Button("Disconnect") { model.disconnect() }
                 .buttonStyle(HeaderButtonStyle(tint: Theme.danger))
         }
+    }
+
+    /// Which of the other Mac's displays to look at. Not there when it has only one.
+    private var displayMenu: some View {
+        Menu {
+            Picker("Display", selection: Binding(get: { model.shownDisplay }, set: { model.selectDisplay($0) })) {
+                ForEach(model.displays) { d in
+                    Text("\(d.name)\(d.isMain ? " (main)" : "")  \(d.widthPx)×\(d.heightPx)").tag(d.id)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            // A long name would run under the title in the middle of this bar.
+            let name = model.displays.first { $0.id == model.shownDisplay }?.name ?? "Display"
+            Label(name.count > 18 ? name.prefix(17) + "…" : name, systemImage: "display")
+                .font(Theme.uiSecondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .foregroundStyle(Theme.textDim)
+        .help("Choose which of that Mac's displays to show")
     }
 
     /// The other way in to the selected Mac: a shell through its own SSH server.

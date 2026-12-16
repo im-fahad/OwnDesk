@@ -49,6 +49,10 @@ final class SessionViewController: UIViewController {
     private var keyboardButton: UIButton!
     private var infoButton: UIButton!
     private var clipboardButton: UIButton!
+    private var displayButton: UIButton!
+    /// The Mac's displays and the one it is showing. Empty until it says, and an older one never does.
+    private var displays: [DisplayChoice] = []
+    private var shownDisplay: String?
     /// Clipboard sync, remembered between sessions. Off by default.
     private var clipboardSync = UserDefaults.standard.bool(forKey: "clipboardSync")
     /// The Mac shares its own clipboard with this iPhone; nil until it says.
@@ -66,6 +70,9 @@ final class SessionViewController: UIViewController {
     private var panX: CGFloat = 0
     private var panY: CGFloat = 0
     private var lastMoveSent: Int64 = 0
+    /// Where the finger was when a move was left out for coming too soon after the last.
+    private var skippedMove: CGPoint?
+    private let holdFeedback = UIImpactFeedbackGenerator(style: .medium)
     private var address: String?
     private var route: String?
     private var roundTripMs: Double?
@@ -142,12 +149,7 @@ final class SessionViewController: UIViewController {
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         // A rotated screen is a different frame for the picture; start it unmagnified.
-        coordinator.animate(alongsideTransition: { _ in
-            self.scale = 1
-            self.panX = 0
-            self.panY = 0
-            self.applyTransform()
-        })
+        coordinator.animate(alongsideTransition: { _ in self.resetZoom() })
     }
 
     // MARK: Session
@@ -206,6 +208,8 @@ final class SessionViewController: UIViewController {
         case .display(let info):
             // A restarted capture can be a different size, and every touch is mapped through this.
             display = info
+        case .displays(let list, let active):
+            showDisplays(list, active: active)
         case .capture(let state, let detail):
             showCapture(state, detail: detail)
         case .rtt(let ms):
@@ -226,6 +230,36 @@ final class SessionViewController: UIViewController {
                 showStatus("\(target.peer.name) keeps its clipboard to itself; yours still goes there", hideAfter: 4)
             }
         }
+    }
+
+    // MARK: Displays
+
+    private func showDisplays(_ list: [DisplayChoice], active: String) {
+        let before = shownDisplay
+        displays = list
+        shownDisplay = active
+        displayButton.isHidden = list.count < 2
+        displayButton.menu = displayMenu()
+        let name = list.first { $0.id == active }?.name ?? active
+        displayButton.accessibilityValue = name
+        model?.note("displays \(list.count), showing \(name)")
+        guard let before, before != active else { return }
+        // Another display is another picture: where the last one was magnified means nothing here.
+        resetZoom()
+        showStatus("showing \(name)", hideAfter: 2.2)
+    }
+
+    /// The Mac's displays, the one on screen ticked. The Mac answers with its list again, switched.
+    private func displayMenu() -> UIMenu {
+        UIMenu(title: "", options: .singleSelection, children: displays.map { d in
+            UIAction(title: d.isMain ? "\(d.name) (main)" : d.name, subtitle: "\(d.widthPx) × \(d.heightPx)",
+                     state: d.id == shownDisplay ? .on : .off) { [weak self] _ in
+                guard let self, d.id != shownDisplay else { return }
+                showStatus("switching to \(d.name)", hideAfter: 2.2)
+                let client = self.client
+                Task { await client.selectDisplay(d.id) }
+            }
+        })
     }
 
     // MARK: Clipboard
@@ -281,11 +315,10 @@ final class SessionViewController: UIViewController {
     // MARK: Layout
 
     private func buildLayout() {
-        videoView.frame = view.bounds
-        videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         videoView.videoContentMode = .scaleAspectFit
         videoView.delegate = self
         videoView.isUserInteractionEnabled = false
+        videoView.accessibilityIdentifier = "session-picture"   // So a test can see its size.
         videoView.backgroundColor = .black
         view.addSubview(videoView)
 
@@ -306,9 +339,8 @@ final class SessionViewController: UIViewController {
         surface.addGestureRecognizer(pinch)
         view.addSubview(surface)
 
-        // Shown under the finger while a drag holds the mouse button down. Without something to
-        // see, "tap twice and hold" is invisible: the Mac thinks a button is pressed and nothing
-        // here says so.
+        // Shown under a finger that has taken hold. Without something to see, nobody could tell that
+        // moving now drags, or that the Mac has a button pressed.
         holdMark.frame = CGRect(x: 0, y: 0, width: 56, height: 56)
         holdMark.layer.cornerRadius = 28
         holdMark.backgroundColor = UIColor(hex: 0x4D8EF7, alpha: 0.33)
@@ -351,8 +383,11 @@ final class SessionViewController: UIViewController {
         infoButton = iconButton("info.circle", name: "Session info", id: "session-info") { [weak self] in self?.toggleInfo() }
         clipboardButton = iconButton("doc.on.clipboard", name: "Clipboard sync", id: "session-clipboard") { [weak self] in self?.toggleClipboard() }
         tint(clipboardButton, on: clipboardSync)
+        displayButton = iconButton("rectangle.on.rectangle", name: "Choose a display", id: "session-display") {}
+        displayButton.showsMenuAsPrimaryAction = true
+        displayButton.isHidden = true   // Until the Mac says it has more than one.
         let endButton = iconButton("xmark.circle", name: "End session", id: "session-end") { [weak self] in self?.confirmEnd() }
-        [modeButton, keyboardButton, clipboardButton, infoButton, endButton].forEach { sidebar.addArrangedSubview($0) }
+        [modeButton, keyboardButton, clipboardButton, displayButton, infoButton, endButton].forEach { sidebar.addArrangedSubview($0) }
         view.addSubview(sidebar)
 
         infoContainer.backgroundColor = UIColor(hex: 0x1B1B1B, alpha: 0.92)
@@ -411,6 +446,10 @@ final class SessionViewController: UIViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        // Sized here rather than by autoresizing, which works on the frame: for a magnified picture that
+        // is its magnified size, so turning the phone then left the picture small for good.
+        videoView.bounds.size = view.bounds.size
+        videoView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         placeSidebar()
     }
 
@@ -495,7 +534,8 @@ final class SessionViewController: UIViewController {
         tint(modeButton, on: !touch)
         UserDefaults.standard.set(mode.rawValue, forKey: "inputMode")
         if announce {
-            showStatus(touch ? "Touch: the pointer goes where you tap" : "Trackpad: drag to move the pointer, tap to click", hideAfter: 2.2)
+            showStatus(touch ? "Touch: tap to click. Hold, then drag, to move a window."
+                             : "Trackpad: slide to move the pointer. Hold, then drag, to move a window.", hideAfter: 3.5)
         }
     }
 
@@ -553,6 +593,7 @@ final class SessionViewController: UIViewController {
         row("Address", address ?? "finding it")
         row("Route", route ?? "not yet")
         if let display { row("Its screen", "\(display.width_px) x \(display.height_px)") }
+        if let shown = displays.first(where: { $0.id == shownDisplay }) { row("Display", shown.name) }
         heading("STREAM")
         if let stats, stats.width > 0 {
             row("Now", "\(stats.width) x \(stats.height)")
@@ -607,6 +648,8 @@ final class SessionViewController: UIViewController {
     /// shrunk onto a phone has text a few pixels tall, and this is the difference between seeing a
     /// menu and guessing at it. The point under the fingers stays under the fingers.
     @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
+        // The picture stays put under a window being dragged across it.
+        if gestures.dragging { return }
         switch recognizer.state {
         case .began:
             gestures.pinching = true
@@ -636,6 +679,13 @@ final class SessionViewController: UIViewController {
         }
     }
 
+    private func resetZoom() {
+        scale = 1
+        panX = 0
+        panY = 0
+        applyTransform()
+    }
+
     private func applyTransform() {
         videoView.transform = CGAffineTransform(translationX: panX, y: panY).scaledBy(x: scale, y: scale)
         gestures.magnified = scale > 1.01
@@ -657,10 +707,14 @@ final class SessionViewController: UIViewController {
 
     /// Where the finger is, as a fraction of the Mac's screen. The picture is letterboxed to keep its
     /// aspect ratio, so the black bars come out of the sum before it means anything.
-    private func sendMove(_ point: CGPoint) {
+    private func sendMove(_ point: CGPoint, force: Bool = false) {
         guard let display else { return }
         let now = nowMs()
-        if now - lastMoveSent < Int64(Limits.mouseMoveCoalesceMs) { return }
+        if !force, now - lastMoveSent < Int64(Limits.mouseMoveCoalesceMs) {
+            skippedMove = point
+            return
+        }
+        skippedMove = nil
         lastMoveSent = now
         let bounds = videoView.bounds
         let n = PointerMapping.normalized(
@@ -698,6 +752,10 @@ extension SessionViewController {
         gestures.pointerDown(count: count, focusX: focus.x, focusY: focus.y, time: time)
     }
 
+    fileprivate func surfaceFirstPointerUp(_ point: CGPoint) {
+        gestures.firstPointerUp(x: point.x, y: point.y)
+    }
+
     fileprivate func surfaceMove(count: Int, point: CGPoint, focus: CGPoint) {
         gestures.move(count: count, x: point.x, y: point.y, focusX: focus.x, focusY: focus.y)
     }
@@ -728,7 +786,12 @@ extension SessionViewController: GestureOutput {
 
     func buttonDown(_ button: MouseButton) { send(.mouseDown(button)) }
 
-    func buttonUp(_ button: MouseButton) { send(.mouseUp(button)) }
+    func buttonUp(_ button: MouseButton) {
+        // What is being dragged is dropped where the finger lifted, not at the last move that
+        // happened to be sent.
+        if let skippedMove { sendMove(skippedMove, force: true) }
+        send(.mouseUp(button))
+    }
 
     func scroll(dx: Double, dy: Double) {
         // In pixels, as the Android app sends them: a point here is about three of its pixels, so
@@ -745,6 +808,8 @@ extension SessionViewController: GestureOutput {
     }
 
     func holding(x: Double, y: Double, held: Bool) {
+        // Felt as well as seen, since the finger covers most of the mark.
+        if held, holdMark.isHidden { holdFeedback.impactOccurred() }
         holdMark.isHidden = !held
         if held { holdMark.center = CGPoint(x: x, y: y) }
     }
@@ -806,8 +871,13 @@ final class TouchSurface: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         let point = active.first?.location(in: self) ?? .zero
         let time = Self.ms(touches.first?.timestamp ?? 0)
+        let first = active.first
         active.removeAll { touches.contains($0) }
-        if active.isEmpty { owner?.surfaceUp(point, time: time) }
+        if active.isEmpty {
+            owner?.surfaceUp(point, time: time)
+        } else if let first, touches.contains(first) {
+            owner?.surfaceFirstPointerUp(point)
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

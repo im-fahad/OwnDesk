@@ -28,7 +28,7 @@ flowchart TD
     G -->|Yes| I[Shell opens,<br/>no password]
     G -->|No| J[Ask the Mac to allow this iPhone,<br/>someone clicks Allow there]
     J --> I
-    F --> K[Touch or trackpad,<br/>keyboard and key bar,<br/>clipboard sync, info, end]
+    F --> K[Touch or trackpad,<br/>keyboard and key bar,<br/>clipboard sync, display,<br/>info, end]
 ```
 
 ## Build and run
@@ -61,14 +61,18 @@ which is committed. After a device build, `git status` should show nothing chang
 ## Using it
 
 The gestures are the Android app's, from the same rules in `OwnDeskTouch`: tap to click, two quick
-taps for a double click, tap twice and hold then drag to hold the button down, hold still or tap with
-two fingers for a right click, three fingers for a middle click, one finger to move the pointer, two
-to scroll, pinch to magnify up to four times.
+taps for a double click, hold still or tap with two fingers for a right click, three fingers for a
+middle click, one finger to move the pointer, two to scroll, pinch to magnify up to four times.
+
+To move a window, hold still on its title bar for half a second, until a blue circle appears and the
+iPhone buzzes, and then move. Lifting without moving is the right click. Tapping and then touching
+again and moving drags too, without the wait; on text that selects by the word.
 
 The sidebar sits beside the picture in landscape, and under it in portrait or while the keyboard is
-open: touch or trackpad, keyboard, clipboard sync, info, end. The keyboard icon also brings up a bar
-above the keyboard with **esc**, **tab**, the arrows and **⇧ ⌃ ⌥ ⌘**; a modifier there applies to
-the next key only, so ⌘ then C is Command-C. A hardware keyboard sends every key as it is.
+open: touch or trackpad, keyboard, clipboard sync, info, end, and a choice of display when the Mac has
+more than one. The keyboard icon also brings up a bar above the keyboard with **esc**, **tab**, the
+arrows, **⇧ ⌃ ⌥ ⌘**, home, end, page up, page down and forward delete; a modifier there applies to the
+next key only, so ⌘ then C is Command-C. A hardware keyboard sends every key as it is.
 
 **Clipboard sync.** iOS lets only the app in front read the clipboard, so what you copy elsewhere
 goes to the Mac when you come back to OwnDesk, and at once when you switch sync on. iOS asks before
@@ -88,15 +92,15 @@ to change the login later or forget a pinned host key.
 ../../scripts/test-ios-simulator.sh      # the app in the Simulator against a real host
 ```
 
-`OwnDeskTouch` has 26 tests: the Android app's gesture and pointer cases in Swift, and the keyboard
+`OwnDeskTouch` has 33 tests: the Android app's gesture and pointer cases in Swift, and the keyboard
 table checked against the host's.
 
 `scripts/test-ios-simulator.sh` builds the app and its UI tests, starts the headless agent on this
 Mac with a generated screen and printed input (no permissions needed, nothing on the Mac moves), and
 runs three stages, each with a pairing window of its own: the home screen; a session, where every
-gesture, key and clipboard sync in both directions is checked on the host; and the terminal, where
-the app asks for access, the script allows it, and a command runs on a private sshd. 5 UI tests and
-16 checks. `SCREENSHOTS=<folder>` keeps the screens.
+gesture and key, a switch to a second display, and clipboard sync in both directions are checked on
+the host; and the terminal, where the app asks for access, the script allows it, and a command runs on
+a private sshd. 5 UI tests and 18 checks. `SCREENSHOTS=<folder>` keeps the screens.
 
 ## Driving it from a computer
 

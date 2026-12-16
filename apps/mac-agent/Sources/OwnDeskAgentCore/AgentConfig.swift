@@ -31,6 +31,8 @@ public struct AgentConfig: Sendable {
     /// the sizes real displays have.
     public var syntheticWidth = 1280
     public var syntheticHeight = 720
+    /// TEST ONLY. How many displays the pattern pretends to be, so choosing one can be tested.
+    public var syntheticDisplays = 1
     /// Where a paired device's terminal key goes once someone here allows it. Nil is this user's
     /// own `~/.ssh/authorized_keys`; the headless agent keeps a file in its data folder instead, so
     /// a test never touches the real one.

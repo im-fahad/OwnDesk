@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://owndesk.local/schemas/datachannel/select_display.json",
+  "description": "From a controller: show this display instead. The id is one the host listed in display_list. The host answers with display_info and display_list once that display is being captured. An id it does not have leaves the picture as it is, and is answered with display_list alone.",
+  "type": "object",
+  "required": ["v", "type", "ts", "display_id"],
+  "properties": {
+    "v": { "$ref": "https://owndesk.local/schemas/common.json#/$defs/protocolVersion" },
+    "type": { "const": "select_display" },
+    "ts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "display_id": { "type": "string", "minLength": 1, "maxLength": 64 }
+  }
+}

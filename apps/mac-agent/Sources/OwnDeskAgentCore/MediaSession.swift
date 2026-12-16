@@ -21,6 +21,8 @@ public protocol MediaSessionDelegate: AnyObject, Sendable {
     /// Capture stopped, or came back. `display` is non-nil only when it came back, and may differ
     /// from the one the session started with if the display was reconfigured meanwhile.
     func media(didChangeCapture state: CaptureState, detail: String?, display: MediaDisplay?)
+    /// A display was plugged in, unplugged or rearranged: `displays` is different now.
+    func mediaDidChangeDisplays()
 }
 
 /// The coordinator's view of screen capture plus WebRTC. Injected so tests can run without either.
@@ -32,6 +34,11 @@ public protocol MediaSession: AnyObject, Sendable {
     func applyStreamSettings(maxHeight: Int?, maxFps: Int?, preferLatency: Bool)
     /// Starts capture and prepares the peer connection. Returns the display being streamed.
     func start() async throws -> MediaDisplay
+    /// Every display this Mac could show.
+    var displays: [DisplayChoice] { get }
+    /// Shows another of them. False when there is none with that id. Otherwise the delegate hears
+    /// `didChangeCapture` with it, once a frame of it has gone out.
+    func select(displayId: String) -> Bool
     func answer(offer: String) async throws -> String
     func add(candidate: IceCandidatePayload)
     func send(_ message: DataChannelMessage, ts: Int64)
@@ -48,12 +55,13 @@ public enum MediaError: Error, Sendable {
 public final class LiveMediaSession: MediaSession, WebRTCSessionDelegate, @unchecked Sendable {
     public weak var delegate: MediaSessionDelegate?
     private let webrtc: WebRTCSession
-    private var source: FrameSource?
+    private var source: (any RestartableSource)?
     private var path: ConnectionPath = .lan
     private let config: AgentConfig
     private var announcedConnected = false
     private var supervisor: CaptureSupervisor?
     private var observers: [any NSObjectProtocol] = []
+    private var displaysSettling: DispatchWorkItem?
 
     public init(config: AgentConfig) throws {
         self.config = config
@@ -75,20 +83,18 @@ public final class LiveMediaSession: MediaSession, WebRTCSessionDelegate, @unche
         let handler: ScreenCapturer.FrameHandler = { pixelBuffer, time in
             webrtc.deliver(pixelBuffer: pixelBuffer, time: time)
         }
-        let source: FrameSource
+        let source: any RestartableSource
         if config.syntheticScreen {
-            source = SyntheticFrameSource(frameHandler: handler, width: config.syntheticWidth, height: config.syntheticHeight)
+            source = SyntheticFrameSource(frameHandler: handler, width: config.syntheticWidth, height: config.syntheticHeight,
+                                          displays: config.syntheticDisplays)
+            supervisor = makeSupervisor(for: source)
         } else {
             guard Permissions.screenRecordingGranted else {
                 Permissions.requestScreenRecording()
                 throw MediaError.screenRecordingDenied
             }
             let capturer = ScreenCapturer(frameHandler: handler)
-            let supervisor = CaptureSupervisor(source: capturer) { [weak self] state, detail, display in
-                guard let self else { return }
-                if let display { self.webrtc.setCaptureHeight(Int(display.captureSize.height)) }
-                self.delegate?.media(didChangeCapture: state, detail: detail, display: display)
-            }
+            let supervisor = makeSupervisor(for: capturer)
             // Both paths mean the same thing to us: no more pixels are coming.
             capturer.onStopped = { [weak supervisor] error in supervisor?.captureFailed(error.localizedDescription) }
             capturer.onStalled = { [weak supervisor] in supervisor?.captureFailed("no new frame") }
@@ -101,6 +107,23 @@ public final class LiveMediaSession: MediaSession, WebRTCSessionDelegate, @unche
         let display = try await source.start(maxLongEdge: config.maxLongEdge, fps: WebRTCSession.framerate(for: path, cap: config.maxFramerate))
         webrtc.setCaptureHeight(Int(display.captureSize.height))
         return display
+    }
+
+    private func makeSupervisor(for source: any RestartableSource) -> CaptureSupervisor {
+        CaptureSupervisor(source: source) { [weak self] state, detail, display in
+            guard let self else { return }
+            if let display { self.webrtc.setCaptureHeight(Int(display.captureSize.height)) }
+            self.delegate?.media(didChangeCapture: state, detail: detail, display: display)
+        }
+    }
+
+    public var displays: [DisplayChoice] { source?.displays ?? [] }
+
+    public func select(displayId: String) -> Bool {
+        guard let source, let supervisor, source.displays.contains(where: { $0.id == displayId }) else { return false }
+        source.want(displayId: displayId)
+        supervisor.recapture(reason: "another display was chosen")
+        return true
     }
 
     public func answer(offer: String) async throws -> String {
@@ -135,14 +158,31 @@ public final class LiveMediaSession: MediaSession, WebRTCSessionDelegate, @unche
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: kick))
         observers.append(workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: nil, using: kick))
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.displaysChanged()
+        })
         let distributed = DistributedNotificationCenter.default()
         observers.append(distributed.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: nil, using: kick))
     }
 
+    /// Plugging in one monitor sends several of these while the displays settle, so only the last of
+    /// a burst counts.
+    private func displaysChanged() {
+        displaysSettling?.cancel()
+        let settled = DispatchWorkItem { [weak self] in
+            guard let self, let source = self.source else { return }
+            if source.isOutOfDate { self.supervisor?.recapture(reason: "the displays changed") }
+            self.delegate?.mediaDidChangeDisplays()
+        }
+        displaysSettling = settled
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500), execute: settled)
+    }
+
     private func removeSystemObservers() {
+        displaysSettling?.cancel()
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
-        for o in observers { workspace.removeObserver(o); distributed.removeObserver(o) }
+        for o in observers { workspace.removeObserver(o); distributed.removeObserver(o); NotificationCenter.default.removeObserver(o) }
         observers = []
     }
 

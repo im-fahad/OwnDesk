@@ -100,6 +100,10 @@ final class AppState: ObservableObject {
     @Published var state: SessionClient.State = .idle
     @Published var rtt: Double?
     @Published var display: DisplayInfo?
+    /// The controlled Mac's displays, and the one being shown. Empty until it says, and always for a
+    /// host too old to.
+    @Published var displays: [DisplayChoice] = []
+    @Published var shownDisplay = ""
     /// What the host says about its own screen capture. A paused capture leaves the last frame on
     /// screen, which is indistinguishable from a still desktop unless we say so.
     @Published var captureState: CaptureState = .active
@@ -597,6 +601,7 @@ final class AppState: ObservableObject {
         state = .connecting
         rtt = nil
         display = nil
+        displays = []
         captureState = .active
         videoSize = .zero
         Task { await connect(to: peer) }
@@ -665,6 +670,13 @@ final class AppState: ObservableObject {
                     }
                 case .rtt(let ms): self.rtt = ms
                 case .display(let d): self.display = d
+                case .displays(let all, let active):
+                    // Said when it changes, not each time the list is confirmed.
+                    if active != self.shownDisplay, !self.displays.isEmpty, let name = all.first(where: { $0.id == active })?.name {
+                        self.append("showing \(name)")
+                    }
+                    self.displays = all
+                    self.shownDisplay = active
                 case .capture(let capture, let detail):
                     self.captureState = capture
                     self.append(Self.describeCapture(capture, detail: detail))
@@ -771,6 +783,11 @@ final class AppState: ObservableObject {
         let prefer: StreamPreference? = smoothMotion ? .latency : .quality
         append("quality: \(quality.label)\(smoothMotion ? ", smooth motion" : "")")
         Task { await session.send(.streamSettings(maxHeight: quality.maxHeight, maxFps: smoothMotion ? 30 : nil, prefer: prefer)) }
+    }
+
+    func selectDisplay(_ id: String) {
+        guard let session, isConnected else { return }
+        Task { await session.selectDisplay(id) }
     }
 
     // MARK: Input

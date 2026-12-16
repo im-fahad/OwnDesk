@@ -62,8 +62,9 @@ Tap a paired Mac to open its screen. The session screen is always landscape. The
 | --- | --- |
 | Tap | left click |
 | Two quick taps | double click |
-| Tap twice and hold, then drag | the button stays down, which is how text is selected and windows are moved |
-| Hold one finger still | right click |
+| Hold one finger still, then drag | the button stays down, which is how windows are moved |
+| Tap, then touch again and drag | the same, without the wait; on text it selects by the word |
+| Hold one finger still, then lift | right click |
 | Tap with two fingers | right click |
 | Tap with three fingers | middle click |
 | Drag one finger | moves the pointer |
@@ -75,9 +76,10 @@ The sidebar sits on the black bar beside a 16:9 picture, so it costs no part of 
 | Icon | What it does |
 | --- | --- |
 | Touch / trackpad | where the pointer goes, below |
-| Keyboard | the soft keyboard; typing goes as text, and special keys as key events |
+| Keyboard | the soft keyboard, with the key bar above it; typing goes as text, and special keys as key events |
 | Clipboard | clipboard sync, below |
 | Info | expands the sidebar with what the session is really doing: which Mac, over which address and route, the resolution, frame rate, bitrate, codec, packets lost, jitter and round trip, read from the connection rather than guessed |
+| Display | which of the Mac's displays to look at; there only when the Mac has more than one |
 | End | asks, then drops the session |
 
 The icons carry no labels; hold one and its name appears, which is where Android shows the name of
@@ -85,8 +87,14 @@ a control that has no caption.
 
 These follow the conventions the established remote desktop apps settled on, so they should already
 be in your hands. The one worth knowing is the drag: no app treats a plain finger drag as a drag,
-because then nothing could be pointed at without dragging it. Tapping twice and holding is how you
-enter it, and a blue circle appears to say the button is down.
+because then nothing could be pointed at without dragging it. Hold your finger still on a window's
+title bar for half a second, until a blue circle appears and the phone buzzes, and then move: the
+window comes with it. Lift without moving and it is a right click instead.
+
+The key bar has what a phone keyboard lacks: ESC, TAB, SHIFT, CTRL, OPT, CMD, the arrows, HOME, END,
+PGUP, PGDN and DEL, which deletes forwards. Slide it sideways for the ones that do not fit. A modifier
+lights up and applies to the next key only, from the bar or the keyboard, so CMD then c is Command-C;
+tap it again to let it go. The key at its right end hides the keyboard, and the sidebar comes back.
 
 ## Touch or trackpad
 
@@ -174,7 +182,7 @@ Turning on USB debugging, and the extra switch some phones want, is in the main 
 
     ANDROID_HOME=~/Library/Android/sdk ./gradlew :app:testDebugUnitTest
 
-112 tests: the shared protocol vectors, the gestures, the pointer mapping under magnification, the
+125 tests: the shared protocol vectors, the gestures, the key bar's keys, the pointer mapping under magnification, the
 SDP rewriting, address preference, QR decoding, the terminal emulator and its text selection, the
 SSH key encodings, pinned host keys, and the terminal key and clipboard messages.
 
@@ -189,8 +197,10 @@ Two more checks run from the repository root:
   protocol's own JSON Schemas, using the same validator the Mac uses. Run the Gradle tests first,
   since that is what writes the frames out.
 - `scripts/test-android-device.sh` installs the app on a phone over adb and runs it against the real
-  host binary on this Mac: pairing, the screen, clipboard sync both ways, and the terminal, 11
-  checks. It needs the phone on the same network as the Mac.
+  host binary on this Mac: pairing, the screen, dragging, the key bar, a second display, clipboard
+  sync both ways, and the terminal, 18 checks. It needs the phone on the same network as the Mac. An
+  emulator works too; the three clipboard checks are left out there, because an emulator shares this
+  Mac's own clipboard and would overwrite it.
 
 ## Driving it from a computer
 

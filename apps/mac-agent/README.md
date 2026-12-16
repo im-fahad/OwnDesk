@@ -45,6 +45,7 @@ Options:
 | `--file-identity` | **Development only.** Keep the identity in `<data-dir>/identity.json` (mode 0600) instead of the Keychain. With a Secure Enclave the file holds only the key's opaque reference. |
 | `--synthetic-screen` | **Test only.** Stream a generated 720p pattern instead of the screen. No Screen Recording needed. |
 | `--synthetic-size <w>x<h>` | **Test only.** The pattern's size, for testing a real display's dimensions |
+| `--synthetic-displays <n>` | **Test only.** How many displays to pretend to have, each with a pattern of its own, for testing the switch between them |
 | `--print-input` | **Test only.** Print each input message instead of injecting it, typed text as a character count only. No Accessibility needed. It also gives the host a test clipboard that starts with a known line, so the real clipboard is never touched. |
 | `--authorized-keys <path>` | Where an allowed terminal key is written. Default `<data-dir>/authorized_keys`, never `~/.ssh`, so running this never changes who can log in to this Mac |
 | `--ssh-host-keys <dir>` | **Test only.** The SSH host keys to vouch for in a terminal key answer. Default `/etc/ssh`; tests point it at their own sshd |
@@ -150,6 +151,7 @@ flowchart TD
 | `SignalingServer.swift` | WebSocket server on Network.framework, Bonjour advertisement |
 | `SessionCoordinator.swift` | Envelope verification, pairing, session state machine, timers, kill switch |
 | `MediaSession.swift` | Protocol between coordinator and media, plus the live ScreenCaptureKit + WebRTC implementation |
+| `DisplayList.swift` | The displays this Mac can show: their names, sizes and order, and when that changes |
 | `ScreenCapturer.swift` | SCStream to NV12 pixel buffers, static-frame repeat |
 | `WebRTCSession.swift` | Peer connection as answerer, video sender, data channels, path detection |
 | `InputInjector.swift` | CGEvent posting with rate limits, click counting, drag, scroll phases, Unicode text |
@@ -187,7 +189,7 @@ anywhere. That flag exists only for testing and is never on unless asked for.
 swift test
 ```
 
-53 tests. Pairing, unpairing, session and terminal key flows run against an in-memory transport
+68 tests. Pairing, unpairing, session and terminal key flows run against an in-memory transport
 with fake media: a key is installed only after an Allow, refused on a Deny or after two minutes, and
 removed again on unpairing. The signaling server is tested over a real WebSocket on localhost. The
 WebRTC test runs libwebrtc on both ends in one process, negotiates, exchanges ICE, opens all three
@@ -198,4 +200,4 @@ anywhere.
 
 - No rendezvous client. LAN and Tailscale paths only, which is the deployed answer, not a gap.
 - The cursor is baked into the video. Local cursor rendering is Phase 2.
-- One display, the main one.
+- One display at a time. A session starts on the main one, and the controller chooses another.

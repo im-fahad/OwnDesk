@@ -40,6 +40,8 @@ export const CHANNEL_FOR_TYPE: Record<DataChannelType, ChannelLabel> = {
   bye: 'control',
   clipboard: 'control',
   clipboard_sync: 'control',
+  display_list: 'control',
+  select_display: 'control',
 };
 
 export const MODIFIERS = ['shift', 'control', 'alt', 'meta', 'capslock'] as const;

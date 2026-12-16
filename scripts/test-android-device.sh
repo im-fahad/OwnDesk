@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# End-to-end test of the Android app on a real phone, against a real host on this Mac.
+# End-to-end test of the Android app on a real phone or an emulator, against a real host on this Mac.
 #
 #   scripts/test-android-device.sh                      the only phone adb sees, or the first
 #   ANDROID_SERIAL=<serial> scripts/test-android-device.sh
 #   SKIP_BUILD=1 scripts/test-android-device.sh         reuse the APK and agent already built
 #   SCREENSHOTS=/tmp/shots scripts/test-android-device.sh
+#   CLIPBOARD=1 scripts/test-android-device.sh          the clipboard stage on an emulator too
 #
 # The phone must be connected over adb (USB, or wireless debugging) with a debug build allowed, and
 # on the same network as this Mac. Nothing on either device is left changed: the host is a headless
@@ -12,10 +13,12 @@
 # with a key file of its own, and the phone forgets the test host at the end.
 #
 # Two stages, each with the phone driven by the debug build's intent extras:
-#   session   pairs, opens the host's screen (a synthetic 1920x1080 pattern) and taps it; the host
-#             prints the input instead of injecting it, so nothing on this Mac moves
+#   session   pairs, opens the host's screen (two synthetic displays, the first 1920x1080), taps it,
+#             holds and drags on it, uses the key bar above the keyboard, and switches to the other
+#             display; the host prints the input instead of injecting it, so nothing on this Mac moves
 #   clipboard the host shares its (test) clipboard with the phone; the phone's clipboard button turns
-#             sync on, the host's line arrives, and switched off and on the phone sends it back
+#             sync on, the host's line arrives, and switched off and on the phone sends it back. Left
+#             out on an emulator, which shares this Mac's own clipboard and would overwrite it
 #   terminal  asks the host to allow the phone's terminal key (answered yes here, as a person would),
 #             then opens a terminal with no host key question and runs a command that writes a file
 #
@@ -62,6 +65,32 @@ type_text() {
   fi
   adb shell "input text '${1// /%s}'"; adb shell input keyevent 66
 }
+# Taps whatever on the session screen is labelled with this, and only there: a tap on any other screen
+# could do something to a real Mac, or to the phone. With "menu", it is an item of the session's menu,
+# which is a window of its own.
+tap_on() {
+  if [[ "${2:-}" == "menu" ]]; then
+    adb shell dumpsys window | grep mCurrentFocus | grep -q PopupWindow || { echo "  no menu is open, so nothing was tapped"; return 1; }
+  else
+    [[ "$(front)" == "SessionActivity" ]] || { echo "  the session is not in front, so nothing was tapped"; return 1; }
+  fi
+  adb shell uiautomator dump /sdcard/owndesk-e2e.xml >/dev/null 2>&1
+  adb pull /sdcard/owndesk-e2e.xml "$WORK/session.xml" >/dev/null 2>&1
+  adb shell rm -f /sdcard/owndesk-e2e.xml
+  local at
+  at="$(python3 - "$WORK/session.xml" "$1" <<'PY'
+import re, sys
+import xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if sys.argv[2] in (node.get("content-desc"), node.get("text")) or node.get("text", "").startswith(sys.argv[2] + "  "):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break
+PY
+)"
+  [[ -n "$at" ]] || { echo "  nothing on the session screen is labelled \"$1\""; return 1; }
+  adb shell input tap $at
+}
 snap() { [[ -n "${SCREENSHOTS:-}" ]] && adb exec-out screencap -p >"$SCREENSHOTS/$1.png" || true; }
 
 cleanup() {
@@ -81,7 +110,18 @@ trap cleanup EXIT
 echo "phone: $(adb shell getprop ro.product.model | tr -d '\r'), Android $(adb shell getprop ro.build.version.release | tr -d '\r')"
 PHONE_IP="$(adb shell ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"
 [[ -n "$PHONE_IP" ]] || { echo "The phone has no Wi-Fi address. Put it on the same network as this Mac." >&2; exit 1; }
-MAC_IP="$(route -n get "$PHONE_IP" 2>/dev/null | sed -n 's/.*interface: //p' | xargs -I{} ipconfig getifaddr {} || true)"
+# An emulator sits behind this Mac's own network, so any address of the Mac's reaches it: the one it
+# uses for everything else will do.
+TOWARDS="$PHONE_IP"
+CLIPBOARD="${CLIPBOARD:-}"
+if [[ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == "1" ]]; then
+  TOWARDS=default
+  # A new emulator explains full screen once, over the session, until someone taps "Got it".
+  adb shell settings put secure immersive_mode_confirmations confirmed
+else
+  CLIPBOARD=1
+fi
+MAC_IP="$(route -n get "$TOWARDS" 2>/dev/null | sed -n 's/.*interface: //p' | xargs -I{} ipconfig getifaddr {} || true)"
 [[ -n "$MAC_IP" ]] || { echo "No local address on this Mac reaches $PHONE_IP." >&2; exit 1; }
 echo "phone at $PHONE_IP, this Mac at $MAC_IP"
 
@@ -130,7 +170,7 @@ SSHD_PID=$!
 mkfifo "$FIFO"
 exec 3<>"$FIFO"
 "$AGENT" --name "Test Mac" --port "$PORT" --data-dir "$WORK/host" --file-identity \
-  --synthetic-screen --synthetic-size 1920x1080 --print-input --no-bonjour \
+  --synthetic-screen --synthetic-size 1920x1080 --synthetic-displays 2 --print-input --no-bonjour \
   --authorized-keys "$SSHD_DIR/authorized_keys" --ssh-host-keys "$SSHD_DIR" <&3 >"$LOG" 2>&1 &
 AGENT_PID=$!
 for _ in $(seq 1 100); do grep -q "listening on port" "$LOG" 2>/dev/null && break; sleep 0.1; done
@@ -166,12 +206,41 @@ if grep -q '"[^"]*" connected' "$LOG" && [[ "$(front)" == "SessionActivity" ]]; 
   adb shell input tap $(( W / 2 )) $(( H / 2 ))
   sleep 2
   snap session
+
+  # Held, then dragged: how a window is moved. One command, so the finger stays down between steps.
+  Y=$(( H / 2 ))
+  adb shell "input motionevent DOWN $(( W * 4 / 10 )) $Y; sleep 1; for x in 45 50 55 60; do input motionevent MOVE \$(( $W * x / 100 )) $Y; done"
+  snap drag
+  adb shell input motionevent UP $(( W * 6 / 10 )) $Y
+  sleep 1
+  # Held and lifted: a right click.
+  adb shell input swipe $(( W / 2 )) $Y $(( W / 2 )) $Y 900
+  sleep 1
+
+  tap_on "Keyboard"; wait_phone "keyboard open" 10; sleep 1
+  snap keyboard
+  tap_on "Escape"
+  # One modifier, one character: Command-C. Then the same character by itself, which is text.
+  tap_on "Command, for the next key"
+  [[ "$(front)" == "SessionActivity" ]] && adb shell "input text c; input text c"
+  sleep 1
+  tap_on "Hide the keyboard"; wait_phone "keyboard closed" 10
+
+  tap_on "Choose a display"; sleep 1
+  snap display-menu
+  tap_on "Test Display 2" menu
+  wait_phone "showing Test Display 2" 15; sleep 2
+  adb shell input tap $(( W / 2 )) $(( H / 2 ))
+  sleep 1
+  snap second-display
+  phone_log > "$WORK/phone-session.log"
 else
   echo "  the session did not open with the test host, so nothing was tapped"
 fi
 adb shell am force-stop "$APP"
 sleep 2
 
+if [[ -n "$CLIPBOARD" ]]; then
 echo "running the clipboard stage"
 # The host's test clipboard holds a known line; the phone's own clipboard is never read by the test.
 DEVICE_NAME="$(sed -n 's/^paired "\(.*\)"$/\1/p' "$LOG" | tail -1)"
@@ -180,22 +249,7 @@ adb logcat -c
 adb shell am start -n "$APP/.ui.MainActivity" --es connect "$HOST_FP" >/dev/null
 for _ in $(seq 1 60); do [[ $(grep -c '"[^"]*" connected' "$LOG") -ge 2 ]] && break; sleep 0.5; done
 sleep 3
-tap_clipboard() {
-  [[ "$(front)" == "SessionActivity" ]] || { echo "  the session is not in front, so nothing was tapped"; return 1; }
-  adb shell uiautomator dump /sdcard/owndesk-e2e.xml >/dev/null 2>&1
-  adb pull /sdcard/owndesk-e2e.xml "$WORK/session.xml" >/dev/null 2>&1
-  adb shell rm -f /sdcard/owndesk-e2e.xml
-  local at
-  at="$(python3 - "$WORK/session.xml" <<'PY'
-import re, sys
-s = open(sys.argv[1]).read()
-m = re.search(r'content-desc="Clipboard sync"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', s)
-print(f"{(int(m[1])+int(m[3]))//2} {(int(m[2])+int(m[4]))//2}" if m else "")
-PY
-)"
-  [[ -n "$at" ]] || { echo "  no clipboard button on the session screen"; return 1; }
-  adb shell input tap $at
-}
+tap_clipboard() { tap_on "Clipboard sync"; }
 if grep -q '"[^"]*" connected' "$LOG" && tap_clipboard; then
   # On: the host's clipboard comes to the phone.
   wait_phone "clipboard from Test Mac: 25 characters" 15
@@ -209,6 +263,9 @@ snap clipboard
 phone_log > "$WORK/phone-clipboard.log"
 adb shell am force-stop "$APP"
 sleep 2
+else
+  echo "leaving out the clipboard stage: an emulator shares this Mac's clipboard"
+fi
 
 echo "running the terminal stage"
 MARKER="$WORK/terminal-marker"
@@ -239,15 +296,26 @@ echo
 check 'grep -q "PAIRING REQUEST" "$LOG"' "the phone asked to pair, and it was approved"
 check 'grep -qE "\"[^\"]*\" connected" "$LOG"' "the phone opened the host's screen"
 check 'grep -q "^input mouse_down left" "$LOG"' "a tap on the picture is a left click"
+# The press, then the moves, then the release, with nothing else in between.
+check 'grep "^input mouse" "$LOG" | tr "\n" " " | grep -qE "mouse_down left (input mouse_move 0\.[0-9]+ 0\.[0-9]+ ){3,}input mouse_up left"' \
+  "holding and then moving drags with the button down"
+check 'grep -q "^input mouse_down right" "$LOG"' "holding still is a right click"
+check 'grep -q "^input key_down Escape" "$LOG"' "the key bar sends Escape"
+check 'grep -q "^input key_down KeyC meta" "$LOG"' "CMD then c sends Command-C"
+check 'grep -q "^input text 1 characters" "$LOG"' "the next c is text again"
+check 'grep -q "showing Test Display 2" "$WORK/phone-session.log"' "the phone switched to the host's other display"
+check 'sed -n "/^input display 1 /,\$p" "$LOG" | grep -q "^input mouse_down left"' "a tap on the other display reached it"
 check 'grep -qE "terminal key of \"[^\"]*\": installed" "$LOG"' "the host installed the key only after it was allowed"
 check 'grep -qE "^ecdsa-sha2-nistp256 [A-Za-z0-9+/=]+ owndesk-[0-9a-f]{16} " "$SSHD_DIR/authorized_keys"' \
   "the key line was written by the host, tagged with the phone"
 check '! grep -q "text=\"Trust" "$WORK/screen.xml"' "no host key question: the host vouched for its key"
 check 'grep -q "Accepted publickey for $(whoami)" "$SSHD_DIR/sshd.log"' "the terminal logged in with the phone's key"
 check '[[ "$(cat "$MARKER" 2>/dev/null)" == "owndesk-android-42" ]]' "a command typed on the phone ran on this Mac"
+if [[ -n "$CLIPBOARD" ]]; then
 check 'grep -q "clipboard shared with" "$LOG"' "the host shared its clipboard with the phone, as switched on there"
 check 'grep -qE "clipboard from Test Mac: 25 characters" "$WORK/phone-clipboard.log"' "the host's clipboard reached the phone once sync was on"
 check 'grep -q "^clipboard 25 characters" "$LOG"' "the phone's clipboard reached the host"
+fi
 
 if [[ "$STATUS" != 0 ]]; then
   echo

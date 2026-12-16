@@ -10,6 +10,8 @@ public protocol InputSink: AnyObject, Sendable {
     @discardableResult
     func inject(_ message: DataChannelMessage, sentAt: Int64, now: Int64) -> Bool
     func releaseAll()
+    /// Puts the pointer in the middle of the configured display.
+    func centrePointer()
 }
 
 /// Keeps absolute pointer moves monotonic in sender time. They ride an unordered channel with no
@@ -104,8 +106,9 @@ public final class InputInjector: InputSink, @unchecked Sendable {
     public func inject(_ message: DataChannelMessage, sentAt: Int64, now: Int64) -> Bool {
         lock.lock(); defer { lock.unlock() }
         switch message {
-        case .mouseMove(_, let x, let y):
+        case .mouseMove(let displayId, let x, let y):
             guard mouseLimiter.allow(now: now) else { return false }
+            guard Self.isAimed(at: display, displayId) else { return false }
             guard moveGate.accept(sentAt) else { return false }
             let b = display.pointBounds
             let point = CGPoint(x: b.origin.x + x * b.width, y: b.origin.y + y * b.height)
@@ -134,7 +137,8 @@ public final class InputInjector: InputSink, @unchecked Sendable {
         case .text(let text):
             guard textLimiter.allow(now: now) else { return false }
             type(text)
-        case .hello, .displayInfo, .captureState, .streamSettings, .ping, .pong, .bye, .clipboard, .clipboardSync:
+        case .hello, .displayInfo, .captureState, .streamSettings, .ping, .pong, .bye, .clipboard, .clipboardSync,
+             .displayList, .selectDisplay:
             break
         }
         return true
@@ -147,6 +151,24 @@ public final class InputInjector: InputSink, @unchecked Sendable {
         pressed.removeAll()
         moveGate.reset()
         relativeCursor.reset()
+    }
+
+    /// Someone in trackpad mode has just been shown another display, and the pointer is still on the
+    /// one they left: nothing would be there to steer, and a scroll would go to a window they cannot
+    /// see. Not while a button is down, when moving it would drag whatever is held.
+    public func centrePointer() {
+        lock.lock(); defer { lock.unlock() }
+        guard pressed.isEmpty else { return }
+        let point = CGPoint(x: display.pointBounds.midX, y: display.pointBounds.midY)
+        relativeCursor.placed(at: point, now: nowMs())
+        move(to: point)
+    }
+
+    /// Whether an absolute move is for the display being shown. One sent just before a switch still
+    /// names the display it was aimed at, and the same place on another would be the wrong place.
+    /// "main" is what controllers sent before there was a choice.
+    static func isAimed(at display: MediaDisplay, _ displayId: String) -> Bool {
+        displayId == "main" || displayId == String(display.displayID)
     }
 
     // MARK: Mouse

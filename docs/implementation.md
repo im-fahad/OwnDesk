@@ -303,10 +303,10 @@ the workflow from the Actions tab builds the same files as artifacts, with no re
 A real iPhone needs a team: README section 6.4 walks through it with a free Apple ID. Xcode 27 has
 no Simulator app of its own; a simulated iPhone shows in DeviceHub, in `Xcode.app/Contents/Applications`.
 
-Suite sizes, all passing on 2026-10-02: protocol 27, packages/swift 36, packages/terminal 9,
-agent 53, controller 32, android 112, OwnDeskTouch 26, end to end 17 steps, android frames 16, the
-Android device script 11 checks, and the iPhone's UI tests in the Simulator, 5 with 16 checks on the
-host, the clipboard and terminal stages included.
+Suite sizes, all passing on 2026-12-16: protocol 28, packages/swift 37, packages/terminal 9,
+agent 68, controller 33, android 125, OwnDeskTouch 33, end to end 17 steps, android frames 17, the
+Android device script 18 checks, on an emulator that day, and the iPhone's UI tests in the Simulator,
+5 with 18 checks on the host, the clipboard and terminal stages included.
 
 ## 6. Things that cost time, so they should not cost it twice
 
@@ -440,9 +440,11 @@ is the answer when only Tailscale will reach a Mac.
 
 **Copy the gestures people already know.** The phone's controls follow what Microsoft, Chrome
 Remote Desktop, Splashtop and Jump Desktop settled on, including the one that looks odd until it is
-explained: a drag with the button held has to be entered deliberately, by tapping twice and holding,
-because a plain finger drag has to stay free to point at things. Without that gesture there is no
-way to select text or move a window. The logic lives in `Gestures`, away from Android's event
+explained: a drag with the button held has to be entered deliberately, because a plain finger drag has
+to stay free to point at things. Until after 0.4.1 the only way in was tapping twice and holding, and
+to someone who had not read about it the phone simply could not move a window. Holding still and then
+moving drags now as well, and the right click a hold used to give waits for the finger to lift
+without having moved. The logic lives in `Gestures`, away from Android's event
 classes, because multi-touch cannot be synthesised over the debugging bridge and this is the only
 way to test it at all.
 
@@ -520,6 +522,27 @@ keep a record of every crash, whether or not anyone was watching when it happene
 frame rate going to **0** for the length of the outage. Before the fix it stayed at ~30 fps on a
 frozen picture, because the repeat timer kept feeding the encoder the same frame — which is exactly
 why nothing downstream noticed.
+
+**The press and the drag travel on different channels.** A press is on the reliable channel and the
+moves after it on the lossy one, so nothing orders them. A move that overtakes its press takes the
+pointer off the title bar before the button goes down, and the drag takes hold of whatever is there
+instead. Both phones hold the moves back for 40 ms after the press, and send the last one before the
+release, so that a window lands where the finger did.
+
+**`ScaleGestureDetector` has a drag of its own.** Android's pinch detector also treats a double tap
+followed by a drag as a one-finger zoom, switched on by default, so tapping twice and dragging
+magnified the phone's picture while it dragged on the Mac. `isQuickScaleEnabled = false`.
+
+**Autoresizing a transformed view shrinks it for good.** The iPhone magnifies by setting the video
+view's transform, and let autoresizing fit the view to the screen. Autoresizing works on the frame,
+which is the size *after* the transform, so turning the phone while magnified wrote a wrong size into
+the bounds, and the picture stayed small after zooming out. The layout code sets the bounds and the
+centre itself now.
+
+**A display switch is only true once a frame of it exists.** The host answers `select_display` from the
+first captured frame of the new display, not from the request, so the controllers never map a tap onto
+a picture they are not showing yet. Absolute moves carry the display they were aimed at, and the host
+drops one aimed at the display just left.
 
 **The Macs offered too low an H.264 level as well.** The Android app's level bug turned out to be
 the Mac controller's too: libwebrtc offers level 3.1 on macOS, which stops at 1280x720, so a
@@ -667,9 +690,15 @@ application id gives it a new Keystore key.
 The iPhone app has run in the Simulator on this MacBook, against the headless agent with a
 1920x1080 synthetic screen: it paired as an iPhone, connected directly on the LAN, received H.264,
 and each gesture the test drives arrived at the host as the right event: tap, two-finger tap,
-hold, pinch (which sends nothing), a trackpad drag, typing, and the key bar's Escape and ⌘C. A
-two-finger scroll and a tap-twice-and-hold drag cannot be synthesised there, so only the unit tests
-cover those. It has not yet run on an iPhone.
+hold, hold and then drag, pinch (which sends nothing), a trackpad drag, typing, and the key bar's
+Escape and ⌘C. A two-finger scroll and a tap-then-drag cannot be synthesised there, so only the unit
+tests cover those. It has not yet run on an iPhone.
+
+Choosing between displays was tested on 2026-12-16 against generated ones (`--synthetic-displays 2`), by
+the Mac controller core's tests and by both phone apps. The scripts cannot cover what
+ScreenCaptureKit does when the displays are real. The drag and the key bar were tested the same day,
+on an Android emulator and in the iPhone Simulator.
+
 Both Macs were reinstalled from this version on 2026-09-26, so they accept an iPhone's pairing and
 receive full-size desktops from each other as H.264; as after every reinstall, Screen Recording and
 Accessibility had to be granted again. An older `OwnDesk.app` ignores an iPhone's request to pair
@@ -705,7 +734,7 @@ why a direct path is unavailable: on this network the home router offers no port
   them.
 - Audio from host to controller. Possible, but this WebRTC build can only take audio from a real
   input device on macOS, so it means carrying encoded audio on a data channel of our own.
-- File transfer, multiple monitors, local cursor rendering. Clipboard sync is text only.
+- File transfer, two displays side by side in one session, local cursor rendering. Clipboard sync is text only.
 - Waking a sleeping host. The Mac mini has `womp 1` on AC power, so a magic packet on the LAN would
   work; from outside the LAN it cannot, because a magic packet does not route over a tailnet.
 - Cancelling an attempt while it is connecting, on either controller.

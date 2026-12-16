@@ -13,8 +13,8 @@ protocol KeyboardCatcherDelegate: AnyObject {
 /// which are not text, go as keys.
 ///
 /// Above the keyboard sits a bar with what an iPhone keyboard lacks and a Mac needs: Escape, Tab,
-/// the arrows, and the modifiers. A modifier tapped there applies to the next key or character, so
-/// ⌘ then C sends Command-C.
+/// the modifiers, the arrows, and the keys that jump and delete forward. A modifier tapped there
+/// applies to the next key or character, so ⌘ then C sends Command-C.
 final class KeyboardCatcher: UIView, UIKeyInput {
     weak var delegate: KeyboardCatcherDelegate?
     private lazy var bar = KeyBar(
@@ -210,6 +210,9 @@ final class KeyBar: UIInputView {
         }
         for (symbol, code) in [("arrow.left", "ArrowLeft"), ("arrow.up", "ArrowUp"), ("arrow.down", "ArrowDown"), ("arrow.right", "ArrowRight")] {
             row.addArrangedSubview(keyButton(symbol: symbol, id: "key-\(code)") { [weak self] in self?.onKey(code) })
+        }
+        for (title, code) in [("home", "Home"), ("end", "End"), ("pgup", "PageUp"), ("pgdn", "PageDown"), ("del", "Delete")] {
+            row.addArrangedSubview(key(title, code: code))
         }
         // Kept out of the scrolling row, so closing the keyboard never means hunting for the key.
         let hide = keyButton(symbol: "keyboard.chevron.compact.down", id: "key-hide") { [weak self] in self?.onHide() }

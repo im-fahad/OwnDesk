@@ -51,6 +51,8 @@ public actor SessionCoordinator {
         var clipboardWanted = false
         /// The clipboard counter last sent or written by this session, so neither side echoes the other.
         var clipboardSeen = -1
+        /// The display the controller asked for and has not been shown yet.
+        var displayAsked: String?
     }
 
     struct PendingPairing {
@@ -472,6 +474,7 @@ public actor SessionCoordinator {
         s.media?.send(.displayInfo(s.display.info), ts: 0)
         // Start the controller from a known state rather than letting it assume.
         s.media?.send(.captureState(s.captureState, detail: nil), ts: 0)
+        sendDisplayList()
     }
 
     /// Capture stopped or came back. A restarted capture can be a different size, so the display
@@ -479,17 +482,28 @@ public actor SessionCoordinator {
     func mediaCaptureChanged(_ state: CaptureState, detail: String?, display: MediaDisplay?) {
         guard var s = session else { return }
         var displayChanged = false
+        var switched = false
         if let display {
             // Announced on its own account, because an outage too short to report can still come
             // back at a different size.
             displayChanged = s.display.info != display.info
+            switched = s.display.displayID != display.displayID
             s.display = display
             deps.input?.configure(display: display)
+            if s.displayAsked == display.info.display_id {
+                s.displayAsked = nil
+                if switched, deps.config.inputEnabled { deps.input?.centrePointer() }
+            }
         }
         let stateChanged = s.captureState != state
         s.captureState = state
         session = s
         if displayChanged { s.media?.send(.displayInfo(s.display.info), ts: now()) }
+        if switched {
+            sendDisplayList()
+            let name = s.media?.displays.first { $0.id == s.display.info.display_id }?.name
+            emit(.info("showing \(name ?? "another display")"))
+        }
         guard stateChanged else { return }
         s.media?.send(.captureState(state, detail: detail), ts: now())
         switch state {
@@ -498,6 +512,33 @@ public actor SessionCoordinator {
         case .pausedDisplayAsleep: emit(.info("screen capture paused: the display is asleep"))
         case .pausedError: emit(.warning("screen capture stopped: \(detail ?? "unknown reason")"))
         }
+    }
+
+    /// A display was plugged in, unplugged or rearranged.
+    func mediaDisplaysChanged() {
+        guard var s = session, let media = s.media else { return }
+        // Gone before it could be shown. If it comes back it is shown then, but not as an answer.
+        if let asked = s.displayAsked, !media.displays.contains(where: { $0.id == asked }) {
+            s.displayAsked = nil
+            session = s
+        }
+        sendDisplayList()
+    }
+
+    private func sendDisplayList() {
+        guard let s = session, let displays = s.media?.displays, !displays.isEmpty else { return }
+        s.media?.send(.displayList(displays, active: s.display.info.display_id), ts: now())
+    }
+
+    /// The controller asked for another display. The answer to one that can be shown comes with its
+    /// first frame, in `mediaCaptureChanged`; anything else is answered now with things as they are,
+    /// so the controller's menu does not go on showing a choice that came to nothing.
+    private func selectDisplay(_ id: String) {
+        guard var s = session, let media = s.media else { return }
+        let alreadyShown = id == s.display.info.display_id && s.displayAsked == nil
+        guard !alreadyShown, media.select(displayId: id) else { sendDisplayList(); return }
+        s.displayAsked = id
+        session = s
     }
 
     func mediaFrame(_ frame: DataChannelFrame, on label: ChannelLabel) async {
@@ -513,8 +554,11 @@ public actor SessionCoordinator {
         case .ping(let nonce):
             session = s
             s.media?.send(.pong(nonce: nonce), ts: t)
-        case .pong, .displayInfo, .captureState:
+        case .pong, .displayInfo, .captureState, .displayList:
             session = s
+        case .selectDisplay(let id):
+            session = s
+            selectDisplay(id)
         case .clipboard(let text):
             // Only when the person on that device switched sync on: nothing arrives unasked.
             guard s.clipboardWanted, let clipboard = deps.clipboard else { session = s; return }
@@ -855,5 +899,8 @@ final class MediaBridge: MediaSessionDelegate, @unchecked Sendable {
     }
     func media(didChangeCapture state: CaptureState, detail: String?, display: MediaDisplay?) {
         queue.enqueue { [weak self] in await self?.coordinator?.mediaCaptureChanged(state, detail: detail, display: display) }
+    }
+    func mediaDidChangeDisplays() {
+        queue.enqueue { [weak self] in await self?.coordinator?.mediaDisplaysChanged() }
     }
 }

@@ -29,6 +29,10 @@ import Testing
             ("{\"v\":1,\"type\":\"bye\",\"ts\":0,\"reason\":\"idle_timeout\"}", .bye(.idleTimeout), .control),
             ("{\"v\":1,\"type\":\"clipboard\",\"ts\":0,\"text\":\"copied 👋\"}", .clipboard("copied 👋"), .control),
             ("{\"v\":1,\"type\":\"clipboard_sync\",\"ts\":0,\"enabled\":true}", .clipboardSync(enabled: true), .control),
+            ("{\"v\":1,\"type\":\"display_list\",\"ts\":0,\"active\":\"2\",\"displays\":[{\"display_id\":\"1\",\"name\":\"Built-in Display\",\"width_px\":3456,\"height_px\":2234,\"main\":true},{\"display_id\":\"2\",\"name\":\"Studio Display\",\"width_px\":5120,\"height_px\":2880,\"main\":false}]}",
+             .displayList([DisplayChoice(id: "1", name: "Built-in Display", widthPx: 3456, heightPx: 2234, isMain: true),
+                           DisplayChoice(id: "2", name: "Studio Display", widthPx: 5120, heightPx: 2880, isMain: false)], active: "2"), .control),
+            ("{\"v\":1,\"type\":\"select_display\",\"ts\":0,\"display_id\":\"2\"}", .selectDisplay(displayId: "2"), .control),
         ]
         for (json, expected, channel) in samples {
             let frame = try decode(json, on: channel)
@@ -59,6 +63,10 @@ import Testing
         rejects("{\"v\":1,\"type\":\"text\",\"ts\":1,\"text\":\"a\",\"pad\":\"\(String(repeating: "y", count: 5000))\"}", .tooLarge)
         rejects("{\"v\":1,\"type\":\"clipboard\",\"ts\":1,\"text\":\"\(String(repeating: "x", count: 40000))\"}", .invalid("text"))
         rejects("{\"v\":1,\"type\":\"clipboard_sync\",\"ts\":1,\"enabled\":\"yes\"}", .invalid("enabled"))
+        rejects("{\"v\":1,\"type\":\"display_list\",\"ts\":1,\"active\":\"1\",\"displays\":[]}", .invalid("displays"))
+        rejects("{\"v\":1,\"type\":\"display_list\",\"ts\":1,\"active\":\"1\",\"displays\":[\"1\"]}", .invalid("displays"))
+        rejects("{\"v\":1,\"type\":\"display_list\",\"ts\":1,\"active\":\"1\",\"displays\":[{\"display_id\":\"1\",\"name\":\"\(String(repeating: "x", count: 33))\",\"width_px\":1,\"height_px\":1,\"main\":true}]}", .invalid("name"))
+        rejects("{\"v\":1,\"type\":\"select_display\",\"ts\":1}", .invalid("display_id"))
         rejects("{", .malformed)
         rejects("\"str\"", .malformed)
         rejects("[]", .malformed)
@@ -90,6 +98,16 @@ import Testing
         let emoji256 = String(repeating: "👋", count: 256)
         _ = try decode("{\"v\":1,\"type\":\"text\",\"ts\":1,\"text\":\"\(emoji256)\"}")
         #expect(throws: DataChannelError.invalid("text")) { try decode("{\"v\":1,\"type\":\"text\",\"ts\":1,\"text\":\"\(emoji256)a\"}") }
+    }
+
+    @Test func aFullDisplayListWithLongNamesFitsInOneFrame() throws {
+        let displays = (0..<Limits.maxDisplays).map {
+            DisplayChoice(id: String(4294967280 + $0), name: String(repeating: "屏", count: Limits.displayNameMaxCodePoints),
+                          widthPx: 16384, heightPx: 16384, isMain: false)
+        }
+        let data = try DataChannelCodec.encode(.displayList(displays, active: "4294967280"), ts: 9007199254740991)
+        #expect(data.count <= DataChannelCodec.maxBytes)
+        #expect(try DataChannelCodec.decode(data).message == .displayList(displays, active: "4294967280"))
     }
 
     @Test func wrongChannelIsRejected() throws {

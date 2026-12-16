@@ -26,6 +26,7 @@ export interface ProtocolCatalog {
   datachannel_clipboard?: ClipboardMessage;
   datachannel_clipboard_sync?: ClipboardSyncMessage;
   datachannel_display_info?: DisplayInfoMessage;
+  datachannel_display_list?: DisplayListMessage;
   datachannel_hello?: HelloMessage;
   datachannel_key_down?: KeyDownMessage;
   datachannel_key_up?: KeyUpMessage;
@@ -36,6 +37,7 @@ export interface ProtocolCatalog {
   datachannel_ping?: PingMessage;
   datachannel_pong?: PongMessage;
   datachannel_scroll?: ScrollMessage;
+  datachannel_select_display?: SelectDisplayMessage;
   datachannel_stream_settings?: StreamSettingsMessage;
   datachannel_text?: TextMessage;
   server_auth?: AuthFrame;
@@ -285,6 +287,35 @@ export interface DisplayInfoMessage {
   height_px: number;
   scale: number;
 }
+/**
+ * Every display the host can show, and which one it is showing. Sent when the control channel opens, after a display is chosen, and when a display is plugged in, unplugged or rearranged. Ordered as the displays stand on the desk, left to right and then top to bottom.
+ */
+export interface DisplayListMessage {
+  v: number;
+  type: "display_list";
+  ts: number;
+  /**
+   * @minItems 1
+   * @maxItems 16
+   */
+  displays: [
+    {
+      display_id: string;
+      name: string;
+      width_px: number;
+      height_px: number;
+      main: boolean;
+    },
+    ...{
+      display_id: string;
+      name: string;
+      width_px: number;
+      height_px: number;
+      main: boolean;
+    }[]
+  ];
+  active: string;
+}
 export interface HelloMessage {
   v: number;
   type: "hello";
@@ -365,6 +396,15 @@ export interface ScrollMessage {
   dy: number;
   precise: boolean;
   phase?: "began" | "changed" | "ended" | "momentum";
+}
+/**
+ * From a controller: show this display instead. The id is one the host listed in display_list. The host answers with display_info and display_list once that display is being captured. An id it does not have leaves the picture as it is, and is answered with display_list alone.
+ */
+export interface SelectDisplayMessage {
+  v: number;
+  type: "select_display";
+  ts: number;
+  display_id: string;
 }
 export interface StreamSettingsMessage {
   v: number;

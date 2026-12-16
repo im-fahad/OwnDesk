@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://owndesk.local/schemas/datachannel/display_list.json",
+  "description": "Every display the host can show, and which one it is showing. Sent when the control channel opens, after a display is chosen, and when a display is plugged in, unplugged or rearranged. Ordered as the displays stand on the desk, left to right and then top to bottom.",
+  "type": "object",
+  "required": ["v", "type", "ts", "displays", "active"],
+  "properties": {
+    "v": { "$ref": "https://owndesk.local/schemas/common.json#/$defs/protocolVersion" },
+    "type": { "const": "display_list" },
+    "ts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "displays": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["display_id", "name", "width_px", "height_px", "main"],
+        "properties": {
+          "display_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "width_px": { "type": "integer", "minimum": 1, "maximum": 16384 },
+          "height_px": { "type": "integer", "minimum": 1, "maximum": 16384 },
+          "main": { "type": "boolean" }
+        }
+      }
+    },
+    "active": { "type": "string", "minLength": 1, "maxLength": 64 }
+  }
+}

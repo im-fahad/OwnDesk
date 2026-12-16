@@ -54,6 +54,35 @@ class DataChannelParseTest {
     }
 
     @Test
+    fun `the list of displays decodes, and one bad entry refuses the whole list`() {
+        val builtIn = """{"display_id":"1","name":"Built-in Display","width_px":3024,"height_px":1964,"main":true}"""
+        val desk = """{"display_id":"724043011","name":"Studio","width_px":5120,"height_px":2880,"main":false}"""
+        fun list(entries: String, active: String = "\"724043011\"", channel: String = control) = DataChannel.parse(
+            """{"v":1,"type":"display_list","ts":0,"displays":[$entries],"active":$active}""", channel)
+
+        assertEquals(
+            DataChannel.Incoming.Displays(
+                listOf(
+                    DataChannel.DisplayChoice("1", "Built-in Display", 3024, 1964, true),
+                    DataChannel.DisplayChoice("724043011", "Studio", 5120, 2880, false),
+                ),
+                "724043011",
+            ),
+            list("$builtIn,$desk"),
+        )
+        assertNull("an empty list has nothing to show", list(""))
+        assertNull(list(List(17) { desk }.joinToString(",")))
+        assertNull(list("$builtIn,7"))
+        assertNull(list(builtIn.replace("3024", "0")))
+        assertNull(list(builtIn.replace("true", "1")))
+        assertNull(list(builtIn.replace("Built-in Display", "")))
+        assertNull(list(builtIn.replace("Built-in Display", "x".repeat(33))))
+        assertNull(list(builtIn, active = "\"\""))
+        assertNull(list(builtIn, active = "1"))
+        assertNull("it belongs on the control channel", list(builtIn, channel = DataChannel.RELIABLE))
+    }
+
+    @Test
     fun `clipboard text and the Mac's sharing state decode, and only clipboard may be large`() {
         assertEquals(DataChannel.Incoming.Clipboard("copied 👋"),
             DataChannel.parse("""{"v":1,"type":"clipboard","ts":0,"text":"copied 👋"}""", control))

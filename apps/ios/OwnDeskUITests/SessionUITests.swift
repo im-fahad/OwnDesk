@@ -1,9 +1,10 @@
 import XCTest
 
-/// Pairs with a real Mac host and drives a session: taps, holds, two-finger taps, a pinch, trackpad
-/// mode, the keyboard, the key bar and clipboard sync. It needs a host, so it skips unless one is
-/// named: scripts/test-ios-simulator.sh starts a headless one that prints every input it receives,
-/// runs this, and then checks the host saw each gesture as the right mouse or key event.
+/// Pairs with a real Mac host and drives a session: taps, holds, drags, two-finger taps, a pinch,
+/// turning the phone, trackpad mode, the keyboard, the key bar, switching displays and clipboard
+/// sync. It needs a host, so it skips unless one is named: scripts/test-ios-simulator.sh starts a
+/// headless one that prints every input it receives, runs this, and then checks the host saw each
+/// gesture as the right mouse or key event.
 final class SessionUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -45,10 +46,32 @@ final class SessionUITests: XCTestCase {
         pause()
         centre.press(forDuration: 1.0)                 // held still: right click
         pause()
-        surface.pinch(withScale: 2.5, velocity: 2)     // magnify here, nothing sent
+        let corner = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.55))
+        centre.press(forDuration: 0.8, thenDragTo: corner)   // held, then moved: a drag
         pause()
-        surface.pinch(withScale: 0.2, velocity: -2)    // and back
+        // Magnify here, nothing sent. Turned while magnified, the picture starts again at full size.
+        let picture = app.descendants(matching: .any)["session-picture"]
+        func assertFullSize(_ message: String, line: UInt = #line) {
+            XCTAssertEqual(picture.frame.width, surface.frame.width, accuracy: 1, message, line: line)
+            XCTAssertEqual(picture.frame.height, surface.frame.height, accuracy: 1, message, line: line)
+        }
+        surface.pinch(withScale: 2.5, velocity: 2)
         pause()
+        XCTAssertGreaterThan(picture.frame.width, surface.frame.width * 1.5, "the pinch did not magnify")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        pause()
+        assertFullSize("turning the phone left the picture the wrong size")
+        // Magnified and back by pinching. Here rather than in portrait, where a pinch from XCUITest
+        // starts so wide that one finger lands on the sidebar, and the picture sees no pinch.
+        surface.pinch(withScale: 2.5, velocity: 2)
+        pause()
+        XCTAssertGreaterThan(picture.frame.width, surface.frame.width * 1.5, "the pinch did not magnify")
+        surface.pinch(withScale: 0.2, velocity: -2)
+        pause()
+        assertFullSize("pinching back did not undo it")
+        XCUIDevice.shared.orientation = .portrait
+        pause()
+        assertFullSize("turning the phone back left the picture the wrong size")
 
         app.buttons["session-mode"].tap()              // trackpad
         XCTAssertEqual(app.buttons["session-mode"].value as? String, "trackpad")
@@ -88,6 +111,21 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(app.buttons["key-Escape"].waitForNonExistence(timeout: 5), "the keyboard did not close")
         XCUIDevice.shared.orientation = .portrait
         pause()
+
+        // The host's other display, chosen from the sidebar, and a tap on it.
+        let displays = app.buttons["session-display"]
+        XCTAssertEqual(displays.value as? String, "Test Display 1")
+        displays.tap()
+        let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test Display 2'")).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5), "the menu of displays did not open")
+        snap("display-menu")
+        second.tap()
+        let switched = expectation(for: NSPredicate(format: "value == 'Test Display 2'"), evaluatedWith: displays)
+        wait(for: [switched], timeout: 15)
+        pause()
+        centre.tap()
+        pause()
+        snap("second-display")
 
         // Clipboard sync. The script put a line on the Simulator's clipboard and has the host share
         // its own test clipboard with this iPhone. Switching sync on sends this iPhone's line to the

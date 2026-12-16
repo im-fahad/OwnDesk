@@ -7,6 +7,13 @@ public protocol RestartableSource: FrameSource {
     func restart() async throws -> MediaDisplay
     /// Whether a usable frame has arrived since that start.
     var hasDeliveredFrame: Bool { get }
+    /// Every display this source can show, as a controller is told of them.
+    var displays: [DisplayChoice] { get }
+    /// The display to show from the next start or restart on.
+    func want(displayId: String)
+    /// Whether a restart would show something other than what is being captured: a different
+    /// display, or the same one somewhere else or at another size.
+    var isOutOfDate: Bool { get }
 }
 
 extension ScreenCapturer: RestartableSource {}
@@ -59,6 +66,9 @@ public final class CaptureSupervisor: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var kickRequested = false
+    /// Counts the requests to capture something else, so one made while a restart is under way is
+    /// seen to when that restart finishes instead of being lost.
+    private var request = 0
     private var pendingDetail: String?
     /// Attempts made since the current interruption began. Read by tests.
     public private(set) var attempts = 0
@@ -96,6 +106,19 @@ public final class CaptureSupervisor: @unchecked Sendable {
         if !source.hasDeliveredFrame { captureFailed(reason) }
     }
 
+    /// Nothing failed, but what is captured should be something else: another display was chosen,
+    /// or the displays were rearranged. Goes through the same loop as recovery, because two
+    /// restarts of one capturer at a time would leave it in neither state.
+    public func recapture(reason: String) {
+        lock.lock()
+        request += 1
+        kickRequested = true
+        pendingDetail = reason
+        lock.unlock()
+        guard beginIfIdle() else { return }
+        Log.media.info("capturing again: \(reason, privacy: .public)")
+    }
+
     public func cancel() {
         lock.lock()
         let running = task
@@ -113,6 +136,17 @@ public final class CaptureSupervisor: @unchecked Sendable {
     }
 
     private func finish() { lock.lock(); task = nil; lock.unlock() }
+
+    /// Ends the loop unless something else was asked for since `seen`, as one step so a request
+    /// cannot fall between the question and the answer.
+    private func finish(unlessNewerThan seen: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard request == seen else { return false }
+        task = nil
+        return true
+    }
+
+    private func currentRequest() -> Int { lock.lock(); defer { lock.unlock() }; return request }
 
     private func takeKick() -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -143,16 +177,20 @@ public final class CaptureSupervisor: @unchecked Sendable {
                 Log.media.notice("capture paused (\(state.rawValue, privacy: .public)): \(detail ?? "", privacy: .public)")
                 onChange(state, detail, nil)
             }
+            let seen = currentRequest()
             do {
                 let display = try await source.restart()
+                // The session can end while ScreenCaptureKit is starting. It has been stopped by
+                // then, so this start is nobody's, and would go on capturing.
+                guard !Task.isCancelled else { await source.stop(); break }
                 // Starting is not enough. At the lock screen ScreenCaptureKit will happily open a
                 // stream that never produces anything, and reporting that as recovered would put
                 // the frozen picture back with no explanation.
-                guard await frameArrives() else {
+                guard await frameArrives(unlessNewerThan: seen) else {
                     if attempt % 20 == 0 { Log.media.notice("capture restarted but produces no frames (attempt \(attempt, privacy: .public))") }
                     continue
                 }
-                finish()
+                guard finish(unlessNewerThan: seen) else { continue }
                 Log.media.info("capture resumed after \(attempt, privacy: .public) attempt(s), \(elapsedMs(), privacy: .public) ms")
                 // Always handed up, reported or not: a restarted capture can be a different size,
                 // and the encoder needs to know even when the outage was too short to announce.
@@ -178,9 +216,9 @@ public final class CaptureSupervisor: @unchecked Sendable {
         }
     }
 
-    private func frameArrives() async -> Bool {
+    private func frameArrives(unlessNewerThan seen: Int) async -> Bool {
         var waited = 0
-        while waited < timing.frameWaitMs, !Task.isCancelled {
+        while waited < timing.frameWaitMs, !Task.isCancelled, currentRequest() == seen {
             if source.hasDeliveredFrame { return true }
             await sleepPoll()
             waited += timing.pollMs

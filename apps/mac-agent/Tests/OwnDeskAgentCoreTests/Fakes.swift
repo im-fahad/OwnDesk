@@ -50,6 +50,18 @@ final class FakeMediaSession: MediaSession, @unchecked Sendable {
         lock.withLock { started = true }
         return FakeMediaSession.display
     }
+    /// What this Mac has attached, and which of them were asked for.
+    var displays = [DisplayChoice(id: "7", name: "Studio Display", widthPx: 3840, heightPx: 2160, isMain: true),
+                    DisplayChoice(id: "8", name: "Sidecar", widthPx: 2388, heightPx: 1668, isMain: false)]
+    var selected: [String] = []
+    func select(displayId: String) -> Bool {
+        lock.withLock {
+            guard displays.contains(where: { $0.id == displayId }) else { return false }
+            selected.append(displayId)
+            return true
+        }
+    }
+
     func answer(offer: String) async throws -> String {
         lock.withLock { offers.append(offer) }
         return "v=0\r\nanswer-for-\(offer.count)\r\n"
@@ -67,6 +79,8 @@ final class RecordingInput: InputSink, @unchecked Sendable {
     func configure(display: MediaDisplay) { lock.lock(); displays.append(display); lock.unlock() }
     func inject(_ message: DataChannelMessage, sentAt: Int64, now: Int64) -> Bool { lock.lock(); injected.append(message); lock.unlock(); return true }
     func releaseAll() { lock.lock(); released += 1; lock.unlock() }
+    var centred = 0
+    func centrePointer() { lock.lock(); centred += 1; lock.unlock() }
 }
 
 /// A controller as the tests see it: an identity, a sender, and a receiver that trusts the host.

@@ -27,6 +27,8 @@ export const DATACHANNEL_TYPES = [
   'bye',
   'clipboard',
   'clipboard_sync',
+  'display_list',
+  'select_display',
 ] as const;
 export type DataChannelType = (typeof DATACHANNEL_TYPES)[number];
 

@@ -18,6 +18,7 @@ enum OwnDeskAgentCLI {
       --file-identity     DEV ONLY: keep the identity in <data-dir>/identity.json instead of the Keychain
       --synthetic-screen  TEST ONLY: stream a generated pattern instead of the screen (no Screen Recording needed)
       --synthetic-size <w>x<h>  TEST ONLY: the pattern's size (default 1280x720)
+      --synthetic-displays <n>  TEST ONLY: how many displays the pattern pretends to be (default 1)
       --print-input       TEST ONLY: print each input message instead of injecting it (no Accessibility needed).
                           Typed text is printed as a character count, never as the text itself.
       --authorized-keys <path>  Where an allowed terminal key goes (default: <data-dir>/authorized_keys,
@@ -62,6 +63,9 @@ enum OwnDeskAgentCLI {
                 guard size.count == 2, (2...8192).contains(size[0]), (2...8192).contains(size[1]) else { print("--synthetic-size wants <width>x<height>"); exit(2) }
                 config.syntheticWidth = size[0]
                 config.syntheticHeight = size[1]
+            case "--synthetic-displays":
+                guard let count = Int(args.isEmpty ? "" : args.removeFirst()), (1...Limits.maxDisplays).contains(count) else { print("--synthetic-displays wants 1 to \(Limits.maxDisplays)"); exit(2) }
+                config.syntheticDisplays = count
             case "--print-input": printInput = true; config.inputEnabled = true
             case "--authorized-keys": if !args.isEmpty { config.authorizedKeysFile = URL(fileURLWithPath: args.removeFirst()) }
             case "--ssh-host-keys": if !args.isEmpty { config.sshHostKeysDirectory = URL(fileURLWithPath: args.removeFirst(), isDirectory: true) }
@@ -209,7 +213,7 @@ enum OwnDeskAgentCLI {
 /// are never logged (spec section 24), not even by a test tool.
 final class PrintedInput: InputSink, @unchecked Sendable {
     func configure(display: MediaDisplay) {
-        print("input display \(display.info.width_px)x\(display.info.height_px)")
+        print("input display \(display.info.display_id) \(display.info.width_px)x\(display.info.height_px)")
     }
 
     @discardableResult
@@ -224,13 +228,15 @@ final class PrintedInput: InputSink, @unchecked Sendable {
         case .keyDown(let code, let modifiers, _): line = "key_down \(code) \(modifiers.map(\.rawValue).joined(separator: "+"))"
         case .keyUp(let code, let modifiers): line = "key_up \(code) \(modifiers.map(\.rawValue).joined(separator: "+"))"
         case .text(let text): line = "text \(text.count) characters"
-        case .hello, .displayInfo, .captureState, .streamSettings, .ping, .pong, .bye, .clipboard, .clipboardSync: return true
+        case .hello, .displayInfo, .captureState, .streamSettings, .ping, .pong, .bye, .clipboard, .clipboardSync,
+             .displayList, .selectDisplay: return true
         }
         print("input \(line)")
         return true
     }
 
     func releaseAll() {}
+    func centrePointer() { print("input centre_pointer") }
 }
 
 /// Stands in for this Mac's clipboard when testing a controller: it starts with a known line, so a

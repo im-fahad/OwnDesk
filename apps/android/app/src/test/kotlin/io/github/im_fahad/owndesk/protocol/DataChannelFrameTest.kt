@@ -32,6 +32,7 @@ class DataChannelFrameTest {
             DataChannel.clipboard("copied on the phone, ünïcödé 👋", ts),
             DataChannel.clipboard("x".repeat(30000), ts),
             DataChannel.clipboardSync(true, ts),
+            DataChannel.selectDisplay("724043011", ts),
         )
 
         for (frame in frames) {
@@ -43,6 +44,7 @@ class DataChannelFrameTest {
         assertEquals(DataChannel.LOSSY, DataChannel.channelFor("mouse_move"))
         assertEquals(DataChannel.RELIABLE, DataChannel.channelFor("key_down"))
         assertEquals(DataChannel.CONTROL, DataChannel.channelFor("hello"))
+        assertEquals(DataChannel.CONTROL, DataChannel.channelFor("select_display"))
 
         val out = File(System.getProperty("owndesk.frames.out") ?: "build/frames.json")
         out.parentFile?.mkdirs()

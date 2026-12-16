@@ -5,15 +5,16 @@
 #   DEVICE="iPhone 17" scripts/test-ios-simulator.sh
 #   SCREENSHOTS=/tmp/shots scripts/test-ios-simulator.sh    also save the screens there
 #
-# Starts the headless owndesk-agent with a 1920x1080 synthetic screen and --print-input, so no
-# permission is needed and nothing on this Mac moves. Full size on purpose: at 1280x720 the picture
-# arrives as H.264 whatever level the iPhone offers, so the codec check would prove nothing.
+# Starts the headless owndesk-agent with two synthetic displays, the first 1920x1080, and
+# --print-input, so no permission is needed and nothing on this Mac moves. Full size on purpose: at
+# 1280x720 the picture arrives as H.264 whatever level the iPhone offers, so the codec check would
+# prove nothing.
 #
 # Three stages, each with its own pairing window, since a window lasts only 120 seconds:
 #   home      the home screen and the pairing sheet, no host needed
-#   session   pairs, opens the Mac's screen, drives the gestures and keys; the host then says
-#             whether each one arrived as the right input. The host shares its test clipboard with
-#             the iPhone, and the clipboard button carries a line each way
+#   session   pairs, opens the Mac's screen, drives the gestures and keys, and switches to the other
+#             display; the host then says whether each one arrived as the right input. The host shares
+#             its test clipboard with the iPhone, and the clipboard button carries a line each way
 #   terminal  pairs, asks the host to allow the iPhone's terminal key (answered yes here), then opens
 #             a terminal on a private sshd (this Mac's own, run as you on a spare port, never the
 #             Remote Login setting) with no host key question, and runs a command that writes a file
@@ -66,7 +67,7 @@ mkfifo "$FIFO"
 exec 3<>"$FIFO"
 mkdir -p "$WORK/sshd"
 "$AGENT" --name "Test Mac" --port "$PORT" --data-dir "$WORK/host" --file-identity \
-  --synthetic-screen --synthetic-size 1920x1080 --print-input --no-bonjour \
+  --synthetic-screen --synthetic-size 1920x1080 --synthetic-displays 2 --print-input --no-bonjour \
   --authorized-keys "$WORK/sshd/authorized_keys" --ssh-host-keys "$WORK/sshd" <&3 >"$LOG" 2>&1 &
 AGENT_PID=$!
 for _ in $(seq 1 100); do grep -q "listening on port" "$LOG" 2>/dev/null && break; sleep 0.1; done
@@ -175,10 +176,21 @@ check '\(ios\)' "paired as an iPhone"
 check '^input mouse_move 0\.(4[89]|5[01])[0-9]* 0\.(4[89]|5[01])' "a tap at the centre put the pointer at the centre"
 check '^input mouse_down left' "a tap is a left click"
 check '^input mouse_down right' "a two-finger tap or a hold is a right click"
+# The press, then the moves, then the release, with nothing else in between.
+if grep "^input mouse" "$LOG" | tr "\n" " " | grep -qE "mouse_down left (input mouse_move 0\.[0-9]+ 0\.[0-9]+ ){3,}input mouse_up left"; then
+  echo "  ok   holding and then moving drags with the button down"
+else
+  echo "  FAIL holding and then moving drags with the button down"; STATUS=1
+fi
 check '^input mouse_move_rel [1-9]' "trackpad mode moves the pointer relatively"
 check '^input text [0-9]+ characters' "typing arrives as text"
 check '^input key_down Escape' "the key bar sends Escape"
 check '^input key_down KeyC meta' "⌘ then c sends Command-C"
+if sed -n '/^input display 1 /,$p' "$LOG" | grep -q "^input mouse_down left"; then
+  echo "  ok   the iPhone switched to the host's other display, and a tap there reached it"
+else
+  echo "  FAIL the iPhone switched to the host's other display, and a tap there reached it"; STATUS=1
+fi
 if [[ "$(cat "$MARKER" 2>/dev/null)" == "owndesk-terminal-42" ]]; then
   echo "  ok   a command typed in the terminal ran on this Mac"
 else

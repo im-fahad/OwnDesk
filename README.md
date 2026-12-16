@@ -369,7 +369,7 @@ recipient, known sender, signature, clock skew of ±300 s, replay by sequence nu
 |---|---|---|
 | `input-lossy` | unordered, no retransmits | `mouse_move`, `mouse_move_rel` |
 | `input-reliable` | ordered | `mouse_down`, `mouse_up`, `scroll`, `key_down`, `key_up`, `text` |
-| `control` | ordered | `hello`, `display_info`, `capture_state`, `stream_settings`, `ping`, `pong`, `bye`, `clipboard_sync`, `clipboard` |
+| `control` | ordered | `hello`, `display_info`, `display_list`, `select_display`, `capture_state`, `stream_settings`, `ping`, `pong`, `bye`, `clipboard_sync`, `clipboard` |
 
 Video is H.264 from ScreenCaptureKit through VideoToolbox, capped by the controller's quality
 setting, with degradation set to keep the resolution and give up frame rate: a desktop is mostly
@@ -642,6 +642,7 @@ the Mac, and the device forgets the Mac's login and host keys.
 | Sidebar, ⌘B | Paired Macs, nearby Macs, this Mac's fingerprint, pairing |
 | ⌘K | Connect or disconnect |
 | Quality menu | Caps the resolution; **Sharp text** or **Smooth motion** |
+| Display menu | Which of the other Mac's displays to look at. There only when it has more than one |
 | Keys menu | ⌘Tab, ⌘Space, ⌘Q — the shortcuts macOS never lets a window see — and a text sender |
 | Log, ⌘J | The event log along the bottom |
 | Pointer button | Pauses input without disconnecting |
@@ -659,8 +660,9 @@ Tap a paired Mac to open its screen.
 |---|---|
 | Tap | Left click |
 | Two quick taps | Double click |
-| Tap twice and hold, then drag | The button stays down: this is how text is selected and windows are moved |
-| Hold one finger still | Right click |
+| Hold one finger still, then drag | The button stays down: this is how windows are moved |
+| Tap, then touch again and drag | The same, without the wait; on text it selects by the word |
+| Hold one finger still, then lift | Right click |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
 | One-finger drag | Moves the pointer |
@@ -670,14 +672,17 @@ Tap a paired Mac to open its screen.
 These follow what Microsoft Remote Desktop, Chrome Remote Desktop, Splashtop and Jump Desktop all
 settled on, so they should already be in your hands. The one worth explaining is the drag: no app
 treats a plain finger drag as a drag, because then nothing could be pointed at without dragging it.
-Tapping twice and holding is how you enter it, and a blue circle appears to say the button is down.
+So hold your finger still on a window's title bar for half a second, until a blue circle appears and
+the phone buzzes, and then move: the window comes with it. Lift without moving and it is a right
+click instead.
 
 The sidebar sits on the black bar beside the picture, so it costs no part of the Mac's screen:
 
 | Icon | What it does |
 |---|---|
 | Touch / trackpad | **Touch** puts the pointer where your finger lands. **Trackpad** nudges it from where it is, like a laptop trackpad: slower, far more precise |
-| Keyboard | Opens the soft keyboard; typing is sent as text, and special keys as key events |
+| Keyboard | Opens the soft keyboard, with a bar of the keys it lacks above it; typing is sent as text, and special keys as key events |
+| Display | Which of the Mac's displays to look at. There only when the Mac has more than one |
 | Info | Expands the panel: which Mac, address, route, resolution, frame rate, bitrate, codec, packets lost, jitter, round trip — read from the connection, not guessed |
 | Clipboard | Clipboard sync, off until switched on and then remembered. What you copy elsewhere goes to the Mac when you come back to OwnDesk, since a phone lets only the app in front read the clipboard; the Mac's clipboard comes to the phone if the Mac shares it with this phone. On an iPhone, iOS asks before OwnDesk reads the clipboard unless pasting from other apps is allowed for it in Settings |
 | End | Ends the session, after asking |
@@ -694,11 +699,19 @@ on. What a device copies reaches the Mac without that switch: it could type the 
 
 The icons carry no labels. Hold one and its name appears.
 
-The iPhone has the same gestures and the same sidebar, which sits beside the picture in landscape
-and under it in portrait or while the keyboard is open. Its keyboard icon also brings up a bar
-above the keyboard with what a phone keyboard lacks: **esc**, **tab**, the arrows, and **⇧ ⌃ ⌥ ⌘**.
-A modifier there applies to the next key only, so ⌘ then C is Command-C. A hardware keyboard, on an
-iPad or an iPhone, sends every key as it is, shortcuts included.
+The bar above the keyboard has what a phone keyboard lacks: **Esc**, **Tab**, the arrows, **Home**,
+**End**, **Page Up**, **Page Down**, forward **Delete**, and the Mac's modifiers, Shift, Control,
+Option and Command. Slide it sideways for the keys that do not fit. A modifier applies to the next key
+only, so Command then C is Command-C; tap it again to let it go.
+
+A Mac with more than one display starts on its main one. Choosing another moves the pointer to the
+middle of it. When the connection drops and comes back by itself, as it does from a Mac or an iPhone,
+your choice comes back with it; the Android app starts each session on the main display. Both ends
+need a version with this in it: with an older one at either end you see the main display, as before.
+
+The iPhone has the same gestures, the same key bar and the same sidebar, which sits beside the picture
+in landscape and under it in portrait or while the keyboard is open. A hardware keyboard, on an iPad
+or an iPhone, sends every key as it is, shortcuts included.
 
 ### 6.8 Away from home
 
@@ -875,17 +888,17 @@ Last run, all passing:
 
 | Suite | Size | What it proves |
 |---|---|---|
-| `packages/protocol` | 27 tests | Envelopes, receiver rules, pairing, TURN credentials, every schema |
-| `packages/swift` | 36 tests | The same vectors on Swift, plus peers and the control channel |
+| `packages/protocol` | 28 tests | Envelopes, receiver rules, pairing, TURN credentials, every schema |
+| `packages/swift` | 37 tests | The same vectors on Swift, plus peers and the control channel |
 | `packages/terminal` | 9 tests | Key login, the shell, resize, exit status, refusals, the password fallback and OpenSSH-identical fingerprints, against a private sshd |
-| `apps/mac-agent` | 53 tests | Flows on an in-memory transport, a real WebSocket, libwebrtc on both ends in one process |
-| `apps/mac-controller` | 32 tests | Geometry, key maps, the offer's codec preference, and in-process agent round trips with real video: as an iPhone, and at full desktop sizes, which must arrive as H.264; asking a host for terminal access, allowed, refused and by a stranger; and clipboard sync both ways, each only when switched on |
-| `apps/android` | 112 tests | The same vectors on Kotlin, plus gestures, pointer mapping, SDP and QR decoding, the terminal emulator and its text selection, the SSH key encodings, pinned host keys and the terminal key messages |
-| `apps/ios/OwnDeskTouch` | 26 tests | The Android app's gesture and pointer cases in Swift, and the keyboard table against the host's |
-| `scripts/test-ios-simulator.sh` | 5 UI tests, 16 checks | The iPhone app in the Simulator, paired with the real agent binary, each gesture checked on the host; clipboard sync, a line each way, with iOS's paste question answered; then it asks the host for terminal access, is allowed, and runs a command on a private sshd with no host key question |
-| `scripts/test-android-device.sh` | 11 checks | The Android app on a real phone, over adb on the same network: pairs with the real agent binary, opens its screen and taps it, syncs a test clipboard both ways, asks for terminal access, is allowed, and runs a command on a private sshd with no host key question |
+| `apps/mac-agent` | 68 tests | Flows on an in-memory transport, choosing between displays and losing one, a real WebSocket, libwebrtc on both ends in one process |
+| `apps/mac-controller` | 33 tests | Geometry, key maps, the offer's codec preference, and in-process agent round trips with real video: as an iPhone, and at full desktop sizes, which must arrive as H.264; switching display, and back to it after a reconnect; asking a host for terminal access, allowed, refused and by a stranger; and clipboard sync both ways, each only when switched on |
+| `apps/android` | 125 tests | The same vectors on Kotlin, plus gestures, the key bar's keys, pointer mapping, SDP and QR decoding, the terminal emulator and its text selection, the SSH key encodings, pinned host keys and the terminal key messages |
+| `apps/ios/OwnDeskTouch` | 33 tests | The Android app's gesture and pointer cases in Swift, and the keyboard table against the host's |
+| `scripts/test-ios-simulator.sh` | 5 UI tests, 18 checks | The iPhone app in the Simulator, paired with the real agent binary, each gesture checked on the host, the drag and the switch to a second display included; clipboard sync, a line each way, with iOS's paste question answered; then it asks the host for terminal access, is allowed, and runs a command on a private sshd with no host key question |
+| `scripts/test-android-device.sh` | 18 checks | The Android app on a real phone or an emulator, over adb on the same network: pairs with the real agent binary, opens its screen, taps, holds and drags on it, uses the key bar, switches to a second display, syncs a test clipboard both ways, asks for terminal access, is allowed, and runs a command on a private sshd with no host key question |
 | `npm run e2e` | 17 steps | The real agent binary, driven from Node by an independent WebRTC stack |
-| `npm run android-frames` | 16 frames | Every frame the phone can send, checked by the validator the host uses |
+| `npm run android-frames` | 17 frames | Every frame the phone can send, checked by the validator the host uses |
 
 The vectors are the ones that matter: if the Android app disagrees with a vector it disagrees with both
 Macs. After changing a schema or a key table, regenerate:
@@ -896,7 +909,7 @@ cd packages/protocol && npm run vectors && npm run codegen
 
 A few agent flags exist so that none of this needs a real screen or real permissions:
 `--synthetic-screen` streams a generated pattern, at 1280x720 unless `--synthetic-size` asks for a
-real display's size; `--file-identity` keeps the key in the data folder instead of the Keychain; and
+real display's size, and `--synthetic-displays` for more than one; `--file-identity` keeps the key in the data folder instead of the Keychain; and
 `--print-input` prints each input message instead of injecting it, typed text as a character count
 only.
 
@@ -929,7 +942,7 @@ The short version:
 
 - The rendezvous server and TURN. Deferred in favour of Tailscale; the protocol still describes them.
 - Audio, in either direction.
-- File transfer, multiple monitors, local cursor rendering. Clipboard sync is text only, not images
+- File transfer, two displays side by side in one session, local cursor rendering. Clipboard sync is text only, not images
   or files.
 - Waking a sleeping host.
 - Mouse reporting in the Android terminal.

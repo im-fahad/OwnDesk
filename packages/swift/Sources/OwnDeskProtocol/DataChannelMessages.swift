@@ -30,12 +30,15 @@ public enum DataChannelType: String, Sendable, CaseIterable {
     case bye
     case clipboard
     case clipboardSync = "clipboard_sync"
+    case displayList = "display_list"
+    case selectDisplay = "select_display"
 
     public var channel: ChannelLabel {
         switch self {
         case .mouseMove, .mouseMoveRel: .inputLossy
         case .mouseDown, .mouseUp, .scroll, .keyDown, .keyUp, .text: .inputReliable
-        case .hello, .displayInfo, .captureState, .streamSettings, .ping, .pong, .bye, .clipboard, .clipboardSync: .control
+        case .hello, .displayInfo, .captureState, .streamSettings, .ping, .pong, .bye, .clipboard, .clipboardSync,
+             .displayList, .selectDisplay: .control
         }
     }
 }
@@ -62,6 +65,20 @@ public enum AppName: String, Sendable, CaseIterable {
     case webHarness = "web-harness"
 }
 
+/// One display a controller can ask for, as the host describes it in `display_list`.
+public struct DisplayChoice: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var widthPx: Int
+    public var heightPx: Int
+    /// The one with the menu bar, shown until another is chosen.
+    public var isMain: Bool
+
+    public init(id: String, name: String, widthPx: Int, heightPx: Int, isMain: Bool) {
+        self.id = id; self.name = name; self.widthPx = widthPx; self.heightPx = heightPx; self.isMain = isMain
+    }
+}
+
 /// Host-side limits (spec section 21) and timing constants (sections 12.2 and 13.2).
 public enum Limits {
     public static let mouseEventsPerSecond = 300
@@ -74,6 +91,9 @@ public enum Limits {
     public static let textMaxCodePoints = 256
     /// Clipboard text, in code points. Its frame alone may pass 4 KB, up to `DataChannelCodec.maxClipboardBytes`.
     public static let clipboardMaxCodePoints = 32768
+    /// What a `display_list` may hold. Sixteen names this long still fit in one 4 KB frame.
+    public static let maxDisplays = 16
+    public static let displayNameMaxCodePoints = 32
     public static let maxRelativeDelta: Double = 4096
     public static let maxScrollDelta: Double = 10000
     public static let doubleClickMs = 500
@@ -106,6 +126,10 @@ public enum DataChannelMessage: Sendable, Equatable {
     /// From a controller: the person wants clipboard sync. From the host: it shares its clipboard
     /// with this device, which is that device's switch on the host.
     case clipboardSync(enabled: Bool)
+    /// From the host: every display it can show and the id of the one it is showing.
+    case displayList([DisplayChoice], active: String)
+    /// From a controller: show this one of them instead.
+    case selectDisplay(displayId: String)
 
     public var type: DataChannelType {
         switch self {
@@ -126,6 +150,8 @@ public enum DataChannelMessage: Sendable, Equatable {
         case .bye: .bye
         case .clipboard: .clipboard
         case .clipboardSync: .clipboardSync
+        case .displayList: .displayList
+        case .selectDisplay: .selectDisplay
         }
     }
 
@@ -211,6 +237,16 @@ public enum DataChannelCodec {
             message = .clipboard(text)
         case .clipboardSync:
             message = .clipboardSync(enabled: try r.bool("enabled"))
+        case .displayList:
+            let displays = try r.objects("displays", count: 1...Limits.maxDisplays).map { d in
+                let name = try d.string("name", 1...Int.max)
+                guard name.unicodeScalars.count <= Limits.displayNameMaxCodePoints else { throw DataChannelError.invalid("name") }
+                return DisplayChoice(id: try d.string("display_id", 1...64), name: name, widthPx: try d.int("width_px", 1...16384),
+                                     heightPx: try d.int("height_px", 1...16384), isMain: try d.bool("main"))
+            }
+            message = .displayList(displays, active: try r.string("active", 1...64))
+        case .selectDisplay:
+            message = .selectDisplay(displayId: try r.string("display_id", 1...64))
         }
         if let receivedOn, receivedOn != type.channel { throw DataChannelError.wrongChannel(expected: type.channel) }
         return DataChannelFrame(v: v, ts: ts, message: message)
@@ -253,6 +289,13 @@ public enum DataChannelCodec {
             obj["text"] = text
         case .clipboardSync(let enabled):
             obj["enabled"] = enabled
+        case .displayList(let displays, let active):
+            obj["active"] = active
+            obj["displays"] = displays.map { d -> [String: Any] in
+                ["display_id": d.id, "name": d.name, "width_px": d.widthPx, "height_px": d.heightPx, "main": d.isMain]
+            }
+        case .selectDisplay(let displayId):
+            obj["display_id"] = displayId
         }
         return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
     }
@@ -310,6 +353,11 @@ private struct Reader {
 
     func optionalString(_ key: String, _ length: ClosedRange<Int>) throws -> String? {
         obj[key] == nil ? nil : try string(key, length)
+    }
+
+    func objects(_ key: String, count: ClosedRange<Int>) throws -> [Reader] {
+        guard let arr = obj[key] as? [[String: Any]], count.contains(arr.count) else { throw DataChannelError.invalid(key) }
+        return arr.map(Reader.init)
     }
 
     func keyCode(_ key: String) throws -> String {

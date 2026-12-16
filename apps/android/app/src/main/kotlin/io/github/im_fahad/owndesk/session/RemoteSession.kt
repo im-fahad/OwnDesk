@@ -55,6 +55,8 @@ class RemoteSession(
         fun onReady(display: DisplayInfo, path: String, address: String)
         /** The Mac changed the streamed display mid-session. Pointer mapping depends on this. */
         fun onDisplayChanged(display: DisplayInfo)
+        /** Which displays the Mac has, and the id of the one it is showing. An older Mac never says. */
+        fun onDisplays(displays: List<DataChannel.DisplayChoice>, active: String) {}
         /** Whether the Mac is really capturing. A paused capture leaves the last frame on screen. */
         fun onCapture(state: String, detail: String?)
         fun onEnded(reason: String)
@@ -236,6 +238,7 @@ class RemoteSession(
                         listener.onLog("its screen is now ${message.info.width_px}x${message.info.height_px}")
                         listener.onDisplayChanged(message.info)
                     }
+                    is DataChannel.Incoming.Displays -> listener.onDisplays(message.displays, message.active)
                     is DataChannel.Incoming.Capture -> listener.onCapture(message.state, message.detail)
                     is DataChannel.Incoming.Bye -> if (!ended) listener.onEnded("the Mac ended the session: ${message.reason}")
                     // Only while the person has sync on here; a Mac that sends anyway is not listened to.
@@ -320,6 +323,9 @@ class RemoteSession(
     fun send(message: JSONObject) {
         webrtc?.send(message)
     }
+
+    /** Asks for another of the Mac's displays. Its answer comes back through onDisplays. */
+    fun selectDisplay(displayId: String) = send(DataChannel.selectDisplay(displayId, now()))
 
     @Volatile private var clipboardSync = false
 
