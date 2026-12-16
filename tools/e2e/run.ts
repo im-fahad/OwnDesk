@@ -292,6 +292,9 @@ async function runMedia(sessionId: string) {
   pc = peer;
   const stats = { packets: 0, bytes: 0, keyframes: 0 };
   const control = new Map<string, (msg: any) => void>();
+  // Listened for from the start: the host says it once, the moment the channel opens, which can be
+  // before the steps below get round to asking.
+  const displayInfo = new Promise<any>((resolve) => control.set('display_info', resolve));
   const channels: Record<string, RTCDataChannel> = {};
   for (const [label, opts] of Object.entries({ 'input-lossy': { ordered: false, maxRetransmits: 0 }, 'input-reliable': { ordered: true }, control: { ordered: true } })) {
     const dc = peer.createDataChannel(label, opts);
@@ -342,7 +345,6 @@ async function runMedia(sessionId: string) {
   });
 
   await step('all three data channels open and the host announces display_info', async () => {
-    const displayInfo = new Promise<any>((resolve) => control.set('display_info', resolve));
     await withTimeout(Promise.all(Object.values(channels).map((dc) => dc.readyState === 'open' ? Promise.resolve() : new Promise<void>((resolve) => dc.stateChanged.subscribe((s) => { if (s === 'open') resolve(); })))), 10000, 'channels open');
     channels.control!.send(JSON.stringify({ v: 1, type: 'hello', ts: 0, versions: [1], app: 'web-harness', app_version: 'e2e' }));
     const info = await withTimeout(displayInfo, 10000, 'display_info');
