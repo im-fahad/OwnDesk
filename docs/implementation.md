@@ -304,7 +304,7 @@ A real iPhone needs a team: README section 6.4 walks through it with a free Appl
 no Simulator app of its own; a simulated iPhone shows in DeviceHub, in `Xcode.app/Contents/Applications`.
 
 Suite sizes, all passing on 2026-12-16: protocol 28, packages/swift 37, packages/terminal 9,
-agent 68, controller 33, android 125, OwnDeskTouch 33, end to end 17 steps, android frames 17, the
+agent 73, controller 33, android 125, OwnDeskTouch 33, end to end 17 steps, android frames 17, the
 Android device script 18 checks, on an emulator that day, and the iPhone's UI tests in the Simulator,
 5 with 18 checks on the host, the clipboard and terminal stages included.
 
@@ -466,6 +466,21 @@ the display is asleep. `CaptureRepeatPolicy` holds that rule and is unit tested 
 **Restarting is not recovering.** At the lock screen ScreenCaptureKit opens a stream quite happily
 and then produces nothing. Reporting that as recovery puts the frozen picture back with no
 explanation, so the supervisor waits for an actual frame before saying `active`.
+
+**A Mac that is locked must still let its owner in.** All of the above was about a session already
+open. A *new* one called `start` directly, and any error there refused it with `host_error`. A locked
+Mac whose display is off has no displays at all as far as ScreenCaptureKit is concerned, so a Mac that
+was wide awake turned away every phone and every other Mac. A Mac mini was seen to switch its display
+off two seconds after locking; with something holding the display on, such as AirPlay to another Mac,
+it stays on and nothing goes wrong, which is why this came and went. Keeping the display awake did not
+help, because that was asked for after capture had started, and it does not wake a display that is
+already off. Now the display is woken first, and a start with nothing to capture hands over to the
+same supervisor. Waking it is itself announced by macOS, in the middle of that start, so the
+supervisor counts the start as its own: otherwise it would start a second capture underneath the first
+and lose track of one of them.
+
+Measured on macOS 27 with the display on: the lock screen is captured like anything else, at the full
+frame rate. From a locked Mac with its display off, a phone had a running capture 0.4 s after it connected.
 
 **A waking display stops capture two or three more times before it settles.** Found by running the
 real thing: `pmset displaysleepnow` during a live session, then `caffeinate -u`. Capture came back,

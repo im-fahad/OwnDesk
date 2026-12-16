@@ -4,9 +4,23 @@ import Foundation
 import OwnDeskProtocol
 import ScreenCaptureKit
 
-public enum CaptureError: Error, Sendable {
+public enum CaptureError: LocalizedError, Sendable {
     case noDisplay
     case permissionDenied
+
+    public var errorDescription: String? {
+        switch self {
+        case .noDisplay: "there is no display to capture"
+        case .permissionDenied: "Screen Recording is not granted"
+        }
+    }
+
+    /// Whether macOS said no, as opposed to there being nothing to capture just now. Waiting cures
+    /// the second and never the first.
+    static func isRefusal(_ error: Error) -> Bool {
+        if case .permissionDenied? = error as? CaptureError { return true }
+        return (error as? SCStreamError)?.code == .userDeclined
+    }
 }
 
 /// The display being streamed, in the units each consumer needs.

@@ -239,6 +239,18 @@ import Testing
         guard result.count == 1, case .sessionReject(let r) = result[0].1 else { Issue.record("expected SESSION_REJECT"); return }
         #expect(r.reason == .hostError)
         #expect(await h.coordinator.hasActiveSession == false)
+        #expect(!h.power.held, "nobody got in, so nothing keeps the display on")
+    }
+
+    /// A display that is off has nothing to capture, so waking it comes first.
+    @Test func theDisplayIsWokenBeforeCaptureStartsAndLetGoAfterwards() async throws {
+        let h = Harness()
+        h.trustController()
+        let (sessionId, _) = try await h.authenticate()
+        #expect(h.media.get()?.startedAwake == true)
+        #expect(h.power.held)
+        _ = try await h.send(.sessionEnd(SessionEndPayload(reason: .user)), session: sessionId)
+        #expect(!h.power.held)
     }
 
     @Test func signalingOnlyModeEndsSessionOnOffer() async throws {

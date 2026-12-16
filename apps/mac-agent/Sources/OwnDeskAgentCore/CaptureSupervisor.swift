@@ -65,6 +65,10 @@ public final class CaptureSupervisor: @unchecked Sendable {
     private let onChange: Change
     private let lock = NSLock()
     private var task: Task<Void, Never>?
+    /// The first start is under way. Nothing else may start the capturer meanwhile: waking the
+    /// display for a new session is itself announced, and would otherwise restart it underneath itself.
+    private var starting = false
+    private var askedWhileStarting = false
     private var kickRequested = false
     /// Counts the requests to capture something else, so one made while a restart is under way is
     /// seen to when that restart finishes instead of being lost.
@@ -85,6 +89,34 @@ public final class CaptureSupervisor: @unchecked Sendable {
 
     public var isRecovering: Bool { lock.lock(); defer { lock.unlock() }; return task != nil }
 
+    /// The first start of a session. A locked Mac often has its display off, and then there is nothing
+    /// to capture. That is a reason to wait and say so, exactly as when it happens in the middle of a
+    /// session, and not to turn someone away from a Mac that is otherwise ready for them.
+    ///
+    /// Nil when it has to be waited for. Throws only when macOS refuses, which waiting does not cure.
+    public func start(maxLongEdge: Int, fps: Int) async throws -> MediaDisplay? {
+        beginStarting()
+        do {
+            let display = try await source.start(maxLongEdge: maxLongEdge, fps: fps)
+            if endStarting() { _ = beginIfIdle() }
+            return display
+        } catch {
+            _ = endStarting()
+            if CaptureError.isRefusal(error) { throw error }
+            captureFailed(error.localizedDescription)
+            return nil
+        }
+    }
+
+    private func beginStarting() { lock.lock(); starting = true; lock.unlock() }
+
+    /// Whether capture failed, or something else was asked for, before the start was over.
+    private func endStarting() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        defer { starting = false; askedWhileStarting = false }
+        return askedWhileStarting
+    }
+
     /// Capture stopped. Starts recovery unless it is already under way. The controller is told
     /// only if the outage outlasts `reportAfterMs`, so a blip nobody could see stays invisible.
     public func captureFailed(_ detail: String) {
@@ -98,10 +130,10 @@ public final class CaptureSupervisor: @unchecked Sendable {
     /// is recovering, this decides whether anything needs to.
     public func kick(reason: String) {
         lock.lock()
-        let running = task != nil
+        let busy = task != nil || starting
         kickRequested = true
         lock.unlock()
-        guard !running else { return }
+        guard !busy else { return }
         // Capture can die without ScreenCaptureKit saying so. Only act if it really is silent.
         if !source.hasDeliveredFrame { captureFailed(reason) }
     }
@@ -130,6 +162,7 @@ public final class CaptureSupervisor: @unchecked Sendable {
     private func beginIfIdle() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard task == nil else { return false }
+        guard !starting else { askedWhileStarting = true; return false }
         attempts = 0
         task = Task { [weak self] in await self?.loop() }
         return true

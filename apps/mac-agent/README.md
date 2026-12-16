@@ -160,7 +160,7 @@ flowchart TD
 | `Clipboard.swift` | The clipboard as a small interface: the real pasteboard in the app, a stand-in in tests |
 | `NetworkInterfaces.swift` | This Mac's addresses, and which are Tailscale's, for pairing codes and the Bonjour `via` record |
 | `CaptureSupervisor.swift` | Brings capture back after display sleep, a locked screen or a display change, and tells the controller while it is paused |
-| `PowerAssertion.swift` | Keeps the Mac awake while a session is live |
+| `PowerAssertion.swift` | Wakes the display for a session and keeps the Mac awake while it is live |
 | `Agent.swift` | Wiring and the dev file identity store |
 
 ## Headless end-to-end test

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import OwnDeskProtocol
+import ScreenCaptureKit
 import Testing
 @testable import OwnDeskAgentCore
 
@@ -58,7 +59,15 @@ final class FakeSource: RestartableSource, @unchecked Sendable {
     }
     private func leave(showing id: UInt32) { lock.lock(); running -= 1; display.displayID = id; lock.unlock() }
 
-    func start(maxLongEdge: Int, fps: Int) async throws -> MediaDisplay { display }
+    /// Starting can be held open like a restart, and fails with `startError` if there is one.
+    var startError: (any Error)?
+    func start(maxLongEdge: Int, fps: Int) async throws -> MediaDisplay {
+        _ = enter()
+        await untilLetGo()
+        leave(showing: display.displayID)
+        if let startError { throw startError }
+        return display
+    }
     private(set) var stops = 0
     private func noteStop() { lock.lock(); stops += 1; lock.unlock() }
     func stop() async { noteStop() }
@@ -290,6 +299,69 @@ struct CaptureSupervisorTests {
         source.letRestartsFinish()
         #expect(await waitUntil { source.stops == 1 }, "nobody else would stop it")
         #expect(!reports.states.contains(.active))
+    }
+
+    /// What a locked Mac with its display off does: it lists no displays, or stops having one just as
+    /// capture begins. Refusing the session there meant a Mac could not be reached by the very person
+    /// away from it.
+    @Test(arguments: [CaptureError.noDisplay, SCStreamError(.noCaptureSource)] as [any Error])
+    func aSessionThatStartsWithNothingToCaptureWaitsForIt(error: any Error) async throws {
+        let source = FakeSource(.fails)
+        source.startError = error
+        let reports = Reports()
+        let supervisor = CaptureSupervisor(source: source, timing: quick, pausedReason: { .pausedLocked }) { s, d, m in
+            reports.add(s, d, m)
+        }
+        #expect(try await supervisor.start(maxLongEdge: 1920, fps: 60) == nil)
+        #expect(await waitUntil { reports.states == [.pausedLocked] }, "the controller is told why there is no picture")
+        source.set(.works)
+        #expect(await waitUntil { reports.states == [.pausedLocked, .active] })
+        #expect(reports.lastDisplay != nil, "the display that stood in is replaced by the real one")
+    }
+
+    /// Waiting does not grant a permission, so this one is still said at once.
+    @Test func aMissingPermissionIsNotWaitedFor() async {
+        for refusal in [CaptureError.permissionDenied, SCStreamError(.userDeclined)] as [any Error] {
+            let source = FakeSource(.works)
+            source.startError = refusal
+            let supervisor = CaptureSupervisor(source: source, timing: quick, pausedReason: { .pausedError }) { _, _, _ in }
+            await #expect(throws: (any Error).self) { try await supervisor.start(maxLongEdge: 1920, fps: 60) }
+            #expect(!supervisor.isRecovering)
+        }
+    }
+
+    /// Waking the display for a new session announces that it woke, in the middle of that start.
+    @Test func aDisplayWakingDuringTheStartDoesNotStartASecondCapture() async throws {
+        let source = FakeSource(.startsButSilent)
+        source.holdRestarts()
+        let supervisor = CaptureSupervisor(source: source, timing: quick, pausedReason: { .pausedError }) { _, _, _ in }
+        async let display = supervisor.start(maxLongEdge: 1920, fps: 60)
+        #expect(await waitUntil { source.isRestarting })
+        supervisor.kick(reason: "the display woke")
+        #expect(!supervisor.isRecovering)
+        source.set(.works)
+        source.letRestartsFinish()
+        #expect(try await display != nil)
+        #expect(source.mostAtOnce == 1)
+        #expect(!supervisor.isRecovering, "it started, so the wake needs nothing more")
+    }
+
+    /// A display chosen, or a stream lost, before the start is over must not be forgotten.
+    @Test func somethingAskedForDuringTheStartIsSeenToAfterIt() async throws {
+        let source = FakeSource(.works)
+        source.holdRestarts()
+        let reports = Reports()
+        let supervisor = CaptureSupervisor(source: source, timing: debounced, pausedReason: { .pausedError }) { s, d, m in
+            reports.add(s, d, m)
+        }
+        async let display = supervisor.start(maxLongEdge: 1920, fps: 60)
+        #expect(await waitUntil { source.isRestarting })
+        source.want(displayId: "2")
+        supervisor.recapture(reason: "another display was chosen")
+        source.letRestartsFinish()
+        #expect(try await display != nil)
+        #expect(await waitUntil { reports.lastDisplay?.displayID == 2 })
+        #expect(source.mostAtOnce == 1)
     }
 
     @Test func cancelStopsTheLoop() async {

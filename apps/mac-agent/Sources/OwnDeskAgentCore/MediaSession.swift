@@ -84,6 +84,7 @@ public final class LiveMediaSession: MediaSession, WebRTCSessionDelegate, @unche
             webrtc.deliver(pixelBuffer: pixelBuffer, time: time)
         }
         let source: any RestartableSource
+        let supervisor: CaptureSupervisor
         if config.syntheticScreen {
             source = SyntheticFrameSource(frameHandler: handler, width: config.syntheticWidth, height: config.syntheticHeight,
                                           displays: config.syntheticDisplays)
@@ -94,17 +95,19 @@ public final class LiveMediaSession: MediaSession, WebRTCSessionDelegate, @unche
                 throw MediaError.screenRecordingDenied
             }
             let capturer = ScreenCapturer(frameHandler: handler)
-            let supervisor = makeSupervisor(for: capturer)
+            supervisor = makeSupervisor(for: capturer)
             // Both paths mean the same thing to us: no more pixels are coming.
             capturer.onStopped = { [weak supervisor] error in supervisor?.captureFailed(error.localizedDescription) }
             capturer.onStalled = { [weak supervisor] in supervisor?.captureFailed("no new frame") }
-            self.supervisor = supervisor
             source = capturer
             installSystemObservers()
         }
         self.source = source
+        self.supervisor = supervisor
         // Capturing at the rate we intend to send saves encode work and keeps pacing honest.
-        let display = try await source.start(maxLongEdge: config.maxLongEdge, fps: WebRTCSession.framerate(for: path, cap: config.maxFramerate))
+        let started = try await supervisor.start(maxLongEdge: config.maxLongEdge, fps: WebRTCSession.framerate(for: path, cap: config.maxFramerate))
+        // With nothing to capture yet, the main display stands in until capture says which it is.
+        let display = started ?? .main()
         webrtc.setCaptureHeight(Int(display.captureSize.height))
         return display
     }

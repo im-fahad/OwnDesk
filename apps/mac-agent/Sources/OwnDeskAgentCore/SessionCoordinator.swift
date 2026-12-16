@@ -14,12 +14,12 @@ public actor SessionCoordinator {
         public var mediaFactory: MediaSessionFactory?
         public var input: (any InputSink)?
         public var clipboard: (any ClipboardBridge)?
-        public var power: PowerAssertion?
+        public var power: (any PowerControl)?
         public var now: @Sendable () -> Int64
 
         public init(identity: any SigningIdentity, peers: PeerStore, config: AgentConfig, transport: any SignalingTransport,
                     mediaFactory: MediaSessionFactory? = nil, input: (any InputSink)? = nil,
-                    clipboard: (any ClipboardBridge)? = nil, power: PowerAssertion? = nil,
+                    clipboard: (any ClipboardBridge)? = nil, power: (any PowerControl)? = nil,
                     now: @escaping @Sendable () -> Int64 = { nowMs() }) {
             self.identity = identity; self.peers = peers; self.config = config; self.transport = transport
             self.mediaFactory = mediaFactory; self.input = input; self.clipboard = clipboard; self.power = power; self.now = now
@@ -367,6 +367,8 @@ public actor SessionCoordinator {
         s.connection = connection
         s.lastActivity = now()
         deps.peers.touchSeen(env.from, at: now())
+        // Before capture, not after it: a display that is off has nothing to capture.
+        deps.power?.acquire()
 
         if let factory = deps.mediaFactory {
             do {
@@ -379,13 +381,13 @@ public actor SessionCoordinator {
                 Log.media.error("media start failed: \(String(describing: error), privacy: .public)")
                 emit(.warning("Media could not start: \(error). Is Screen Recording granted?"))
                 session = nil
+                deps.power?.release()
                 reject(env.from, .hostError, connection: connection, session: env.session)
                 return
             }
         }
         session = s
         deps.input?.configure(display: s.display)
-        deps.power?.acquire()
 
         let accept = SessionAcceptPayload(client_nonce: s.clientNonce, host_nonce: s.hostNonce, display: s.display.info, resume_window_s: Limits.resumeWindowSeconds)
         send(.sessionAccept(accept), to: s.deviceId, session: s.id, via: connection)

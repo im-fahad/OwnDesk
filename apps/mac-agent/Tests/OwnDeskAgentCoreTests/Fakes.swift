@@ -45,7 +45,12 @@ final class FakeMediaSession: MediaSession, @unchecked Sendable {
 
     static let display = MediaDisplay(displayID: 7, pointBounds: CGRect(x: 0, y: 0, width: 1920, height: 1080), scale: 2, pixelSize: CGSize(width: 3840, height: 2160), captureSize: CGSize(width: 1920, height: 1080))
 
+    /// What was true of the display when capture began.
+    var power: RecordingPower?
+    var startedAwake: Bool?
+
     func start() async throws -> MediaDisplay {
+        lock.withLock { startedAwake = power?.held }
         if failStart { throw MediaError.screenRecordingDenied }
         lock.withLock { started = true }
         return FakeMediaSession.display
@@ -146,6 +151,15 @@ func waitUntil(timeoutMs: Int = 5000, _ label: String, _ condition: @escaping ()
     throw TestError.timeout(label)
 }
 
+/// Whether the display is being kept on, without touching the one of the Mac running the tests.
+final class RecordingPower: PowerControl, @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    var held: Bool { lock.withLock { on } }
+    func acquire() { lock.withLock { on = true } }
+    func release() { lock.withLock { on = false } }
+}
+
 /// A host with fakes wired in, ready for a flow test.
 struct Harness {
     let clock = Clock()
@@ -153,6 +167,7 @@ struct Harness {
     let transport = InMemoryTransport()
     let media = LockedValue<FakeMediaSession?>(nil)
     let input = RecordingInput()
+    let power = RecordingPower()
     let peers: PeerStore
     let coordinator: SessionCoordinator
     let controller: TestController
@@ -163,13 +178,15 @@ struct Harness {
         peers = try! PeerStore(directory: tempDirectory())
         let config = AgentConfig(hostName: "Test Mini", port: 0, advertiseBonjour: false, dataDirectory: tempDirectory(), mediaEnabled: mediaEnabled)
         let mediaBox = media
+        let power = self.power
         let factory: MediaSessionFactory? = mediaEnabled ? {
             let m = FakeMediaSession()
             m.failStart = failMediaStart
+            m.power = power
             mediaBox.set(m)
             return m
         } : nil
-        coordinator = SessionCoordinator(.init(identity: hostIdentity, peers: peers, config: config, transport: transport, mediaFactory: factory, input: input, power: nil, now: clock.now))
+        coordinator = SessionCoordinator(.init(identity: hostIdentity, peers: peers, config: config, transport: transport, mediaFactory: factory, input: input, power: power, now: clock.now))
         controller = TestController(hostPublicKey: hostIdentity.publicKeyRaw, now: clock.now)
         let sink = events
         let stream = coordinator.events

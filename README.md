@@ -228,7 +228,7 @@ and Accessibility. A Mac you only control *from* never sees those prompts.
 | [WebRTCSession.swift](apps/mac-agent/Sources/OwnDeskAgentCore/WebRTCSession.swift) | Answers the offer, prefers H.264, opens the video sender, classifies the path |
 | [InputInjector.swift](apps/mac-agent/Sources/OwnDeskAgentCore/InputInjector.swift) | CGEvent posting: clicks, drags, scroll phases, Unicode text, relative cursor accumulation |
 | [MediaSession.swift](apps/mac-agent/Sources/OwnDeskAgentCore/MediaSession.swift) | The seam between the coordinator and the real capture + encode stack |
-| [PowerAssertion.swift](apps/mac-agent/Sources/OwnDeskAgentCore/PowerAssertion.swift) | Keeps the Mac awake while a session is live |
+| [PowerAssertion.swift](apps/mac-agent/Sources/OwnDeskAgentCore/PowerAssertion.swift) | Wakes the display for a session and keeps the Mac awake while it is live |
 | [AuthorizedKeys.swift](apps/mac-agent/Sources/OwnDeskAgentCore/AuthorizedKeys.swift) | A paired device's terminal key into `~/.ssh/authorized_keys` after an Allow, tagged, and out again on unpairing |
 
 ### The controlling half — `OwnDeskControllerCore` (`apps/mac-controller`)
